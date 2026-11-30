@@ -50,7 +50,15 @@ class MostrarArchivosController extends Controller
                 ->map(fn($n) => (string)$n)
                 ->toArray();
 
-            $allowedNuips = array_merge($allowedNuips, $childrenNuips);
+            // Si es estudiante, permitir también los documentos de sus padres/acudientes vinculados
+            $parentsNuips = DB::table('usuario_has_child')
+                ->join('usuarios', 'usuarios.id', '=', 'usuario_has_child.parent_id')
+                ->where('usuario_has_child.child_id', $usuarioActual->id)
+                ->pluck('usuarios.nuip')
+                ->map(fn($n) => (string)$n)
+                ->toArray();
+
+            $allowedNuips = array_merge($allowedNuips, $childrenNuips, $parentsNuips);
 
             $pathSegments = explode('/', $cleanPath);
             $hasAccess = false;

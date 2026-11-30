@@ -531,3 +531,39 @@ test('editar un acudiente existente conserva documentos ya cargados y no exige v
         ->toBe('Nueva Empresa S.A.S.');
 });
 
+test('un estudiante puede ver documentos de sus padres vinculados pero no de terceros', function () {
+    $estudiante = crearEstudiantePrueba('10000008');
+    $padre = crearAcudienteCompletoEnBd($estudiante, 'Padre', '93000001', 'Empleado');
+    $tercero = crearEstudiantePrueba('93000099');
+
+    $rutaPadre = 'documentos/estudiantes/93000001/documentos/documento_identidad.pdf';
+    $rutaTercero = 'documentos/estudiantes/93000099/documentos/documento_identidad.pdf';
+
+    $fullPathPadre = storage_path('app/private/' . $rutaPadre);
+    $fullPathTercero = storage_path('app/private/' . $rutaTercero);
+
+    @mkdir(dirname($fullPathPadre), 0777, true);
+    @mkdir(dirname($fullPathTercero), 0777, true);
+    file_put_contents($fullPathPadre, '%PDF-1.4 test');
+    file_put_contents($fullPathTercero, '%PDF-1.4 test');
+
+    try {
+        $this->withoutMiddleware(\App\Http\Middleware\SetDatabaseConnection::class)
+            ->actingAs($estudiante)
+            ->get(route('documentos.show', [$rutaPadre, time()]))
+            ->assertOk();
+
+        $this->withoutMiddleware(\App\Http\Middleware\SetDatabaseConnection::class)
+            ->actingAs($estudiante)
+            ->get(route('documentos.show', [$rutaTercero, time()]))
+            ->assertForbidden();
+    } finally {
+        @unlink($fullPathPadre);
+        @unlink($fullPathTercero);
+        @rmdir(dirname($fullPathPadre));
+        @rmdir(dirname(dirname($fullPathPadre)));
+        @rmdir(dirname($fullPathTercero));
+        @rmdir(dirname(dirname($fullPathTercero)));
+    }
+});
+
