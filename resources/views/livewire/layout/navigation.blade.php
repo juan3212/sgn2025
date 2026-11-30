@@ -23,48 +23,49 @@ new class extends Component {
             <div class="flex">
                 <!-- Logo -->
                 <div class="shrink-0 flex items-center">
-                    <a href="{{ route('dashboard') }}" wire:navigate>
+                    <a href="{{ auth()->user()->hasRole('estudiante') ? route('matricula') : route('dashboard') }}" wire:navigate>
                         <x-application-logo class="block h-12 w-auto fill-current text-gray-800" />
                     </a>
                 </div>
 
                 <!-- Navigation Links -->
                 <div class="hidden space-x-8 sm:-my-px sm:ms-10 sm:flex">
-                    @can('administracion general')
-                    <x-nav-link :href="route('dashboard-administrador')" :active="request()->routeIs('dashboard-administrador')" wire:navigate>
-                        {{ __('Dashboard') }}
-                    </x-nav-link>
-                    @endcan
-                    @can('administrar usuarios', 'ver usuarios')
-                    <x-nav-link :href="route('usuarios')" :active="request()->routeIs('usuarios')" wire:navigate>
-                        {{ __('Usuarios') }}
-                    </x-nav-link>
-                    @endcan
-                    @can('administrar materias')
-                    <x-nav-link :href="route('dashboard')" :active="request()->routeIs('dashboard')" wire:navigate>
-                        {{ __('Materias') }}
-                    </x-nav-link>
-                    @endcan
-                    @can('administrar competencias')
-                    <x-nav-link :href="route('competencias')" :active="request()->routeIs('competencias')" wire:navigate>
-                        {{ __('Competencias') }}
-                    </x-nav-link>
-                    @endcan
                     @role('estudiante')
-                   <x-nav-link :href="route('boletin')" :active="request()->routeIs('boletin')" wire:navigate>
-                        {{ __('Boletines') }}
+                    <x-nav-link :href="route('matricula')" :active="request()->routeIs('matricula')" wire:navigate>
+                        {{ __('Matrícula') }}
                     </x-nav-link>
-                    @endrole
-                    @can('administrar materias')
-                    <x-nav-link :href="route('buscar-boletin')" :active="request()->routeIs('buscar-boletin')" wire:navigate>
-                        {{ __('Boletines') }}
-                    </x-nav-link>
+                    @else
+                        @can('administracion general')
+                        <x-nav-link :href="route('dashboard-administrador')" :active="request()->routeIs('dashboard-administrador')" wire:navigate>
+                            {{ __('Dashboard') }}
+                        </x-nav-link>
+                        @endcan
+                        @can('administrar usuarios', 'ver usuarios')
+                        <x-nav-link :href="route('usuarios')" :active="request()->routeIs('usuarios')" wire:navigate>
+                            {{ __('Usuarios') }}
+                        </x-nav-link>
+                        @endcan
+                        @can('administrar materias')
+                        <x-nav-link :href="route('dashboard')" :active="request()->routeIs('dashboard')" wire:navigate>
+                            {{ __('Materias') }}
+                        </x-nav-link>
+                        @endcan
+                        @can('administrar competencias')
+                        <x-nav-link :href="route('competencias')" :active="request()->routeIs('competencias')" wire:navigate>
+                            {{ __('Competencias') }}
+                        </x-nav-link>
+                        @endcan
+                        @can('administrar materias')
+                        <x-nav-link :href="route('buscar-boletin')" :active="request()->routeIs('buscar-boletin')" wire:navigate>
+                            {{ __('Boletines') }}
+                        </x-nav-link>
 
-                    <x-nav-link :href="route('informes')" :active="request()->routeIs('informes')" wire:navigate>
-                        {{ __('Informes') }}
-                    </x-nav-link>
-                    @endcan
-                    </div>
+                        <x-nav-link :href="route('informes')" :active="request()->routeIs('informes')" wire:navigate>
+                            {{ __('Informes') }}
+                        </x-nav-link>
+                        @endcan
+                    @endrole
+                </div>
 
             </div>
 
@@ -152,39 +153,40 @@ new class extends Component {
     <div :class="{'block': open, 'hidden': ! open}" class="hidden sm:hidden">
 
         <div class="pt-2 pb-3 space-y-1">
-            @can('administracion general')
-            <x-responsive-nav-link :href="route('dashboard-administrador')" :active="request()->routeIs('dashboard-administrador')" wire:navigate>
-                {{ __('Dashboard') }}
-            </x-responsive-nav-link>
-            @endcan
-            @can('administrar usuarios')
-            <x-responsive-nav-link :href="route('usuarios')" :active="request()->routeIs('usuarios')" wire:navigate>
-                {{ __('Usuarios') }}
-            </x-responsive-nav-link>
-            @endcan
-            @can('administrar materias')
-            <x-responsive-nav-link :href="route('dashboard')" :active="request()->routeIs('dashboard')" wire:navigate>
-                {{ __('Materias') }}
-            </x-responsive-nav-link>
-            @endcan
-            @can('administrar competencias')
-            <x-responsive-nav-link :href="route('competencias')" :active="request()->routeIs('competencias')" wire:navigate>
-                {{ __('Competencias') }}
-            </x-responsive-nav-link>
-            @endcan
             @role('estudiante')
-            <x-responsive-nav-link :href="route('boletin')" :active="request()->routeIs('boletin')" wire:navigate>
-                {{ __('Boletines') }}
+            <x-responsive-nav-link :href="route('matricula')" :active="request()->routeIs('matricula')" wire:navigate>
+                {{ __('Matrícula') }}
             </x-responsive-nav-link>
+            @else
+                @can('administracion general')
+                <x-responsive-nav-link :href="route('dashboard-administrador')" :active="request()->routeIs('dashboard-administrador')" wire:navigate>
+                    {{ __('Dashboard') }}
+                </x-responsive-nav-link>
+                @endcan
+                @can('administrar usuarios')
+                <x-responsive-nav-link :href="route('usuarios')" :active="request()->routeIs('usuarios')" wire:navigate>
+                    {{ __('Usuarios') }}
+                </x-responsive-nav-link>
+                @endcan
+                @can('administrar materias')
+                <x-responsive-nav-link :href="route('dashboard')" :active="request()->routeIs('dashboard')" wire:navigate>
+                    {{ __('Materias') }}
+                </x-responsive-nav-link>
+                @endcan
+                @can('administrar competencias')
+                <x-responsive-nav-link :href="route('competencias')" :active="request()->routeIs('competencias')" wire:navigate>
+                    {{ __('Competencias') }}
+                </x-responsive-nav-link>
+                @endcan
+                @can('administrar materias')
+                    <x-responsive-nav-link :href="route('buscar-boletin')" :active="request()->routeIs('buscar-boletin')" wire:navigate>
+                        {{ __('Boletines') }}
+                    </x-responsive-nav-link>
+                    <x-responsive-nav-link :href="route('informes')" :active="request()->routeIs('informes')" wire:navigate>
+                        {{ __('Informes') }}
+                    </x-responsive-nav-link>
+                @endcan
             @endrole
-            @can('administrar materias')
-                <x-responsive-nav-link :href="route('buscar-boletin')" :active="request()->routeIs('buscar-boletin')" wire:navigate>
-                    {{ __('Boletines') }}
-                </x-responsive-nav-link>
-                <x-responsive-nav-link :href="route('informes')" :active="request()->routeIs('informes')" wire:navigate>
-                    {{ __('Informes') }}
-                </x-responsive-nav-link>
-            @endcan
 
         </div>
 
