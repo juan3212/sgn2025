@@ -308,14 +308,17 @@ test('formulario matricula no avanza de estudiante a acudiente si faltan datos o
         ->assertDispatched('saveData')
         ->assertSet('seccionActiva', 'estudiante');
 
-    // 2. Si algún subcomponente falla, se mantiene en estudiante y muestra alerta
+    // 2. Si algún subcomponente falla, se mantiene en estudiante y muestra alerta genérica
     $componente
         ->call('estudiantePasoValidado', ['componente' => 'info_basica', 'valido' => true, 'errores' => []])
         ->call('estudiantePasoValidado', ['componente' => 'info_contacto', 'valido' => true, 'errores' => []])
         ->call('estudiantePasoValidado', ['componente' => 'info_medica', 'valido' => false, 'errores' => ['La EPS del estudiante es obligatoria.']])
         ->call('estudiantePasoValidado', ['componente' => 'documento_identidad', 'valido' => false, 'errores' => ['Debe subir el documento requerido: Documento de identidad.']])
         ->assertSet('seccionActiva', 'estudiante')
-        ->assertDispatched('showAlert');
+        ->assertDispatched('showAlert', function ($event, $params) {
+            return $params[0]['type'] === 'error'
+                && $params[0]['message'] === 'Para continuar debes completar todos los datos obligatorios y subir los documentos requeridos.';
+        });
 
     // 3. Incluso si todos reportan true, la verificación contra BD bloquea si falta el documento en BD
     completarDatosEstudianteEnBd($estudiante, conDocumento: false);

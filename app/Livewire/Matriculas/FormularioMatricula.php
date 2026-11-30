@@ -183,11 +183,10 @@ class FormularioMatricula extends Component
         $this->estadoValidacionEstudiante = [];
 
         if (!$todosValidos) {
-            $mensaje = !empty($this->erroresSeccion)
-                ? 'No puede continuar. Faltan datos obligatorios o documentos requeridos: ' . implode(' ', $this->erroresSeccion)
-                : 'Por favor complete todos los campos obligatorios y suba los documentos requeridos del estudiante.';
-
-            $this->dispatch('showAlert', ['message' => $mensaje, 'type' => 'error']);
+            $this->dispatch('showAlert', [
+                'message' => 'Para continuar debes completar todos los datos obligatorios y subir los documentos requeridos.',
+                'type' => 'error',
+            ]);
             $this->dispatch('scrollToTop');
 
             return;
@@ -200,7 +199,7 @@ class FormularioMatricula extends Component
         if (!$verificacion['valido']) {
             $this->erroresSeccion = $verificacion['errores'];
             $this->dispatch('showAlert', [
-                'message' => 'No puede continuar. Faltan datos obligatorios o documentos requeridos: ' . implode(' ', $verificacion['errores']),
+                'message' => 'Para continuar debes completar todos los datos obligatorios y subir los documentos requeridos.',
                 'type' => 'error',
             ]);
             $this->dispatch('scrollToTop');
@@ -240,7 +239,7 @@ class FormularioMatricula extends Component
         } else {
             $this->erroresSeccion = $verificacion['errores'];
             $this->dispatch('showAlert', [
-                'message' => 'No puede continuar. ' . implode(' ', $verificacion['errores']),
+                'message' => 'Para continuar debes completar todos los datos obligatorios y subir los documentos requeridos.',
                 'type' => 'error',
             ]);
             $this->dispatch('scrollToTop');
