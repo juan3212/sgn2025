@@ -34,7 +34,7 @@
         }
 
         .firmas {
-   
+
     display: grid;
     grid-template-columns: 1fr 1fr;
     grid-column-gap: 20px;
@@ -71,7 +71,7 @@
     width: 50%;
     height: 50%;
     margin-left: 20%;
-    
+
 
         .font-charlotte {
             font-family: 'Charlotte', sans-serif;
@@ -108,20 +108,20 @@
 
     <article id="tres" class="bg-white w-full min-h-screen pb-10">
         <div class="cuerpo w-full bg-white relative">
-            
+
             <section id="cuatro" class="relative pt-4">
-                
+
                 {{-- Encabezado --}}
                 <img src="{{ asset('img/encabezado.png') }}" alt="Encabezado Colegio" class="relative w-[70%] h-[120px] block mx-auto object-contain my-4">
 
                 {{-- Título --}}
                 <h1 class="text-black font-black text-2xl text-center p-2.5 rounded-lg mb-6 uppercase leading-tight font-[Arial]">
-                    CONTRATO DE SERVICIOS EDUCATIVOS AÑO LECTIVO 2026
+                    CONTRATO DE SERVICIOS EDUCATIVOS AÑO LECTIVO 2027
                 </h1>
 
                 {{-- Contenedor Principal del Texto --}}
                 <div class="w-[80%] mx-auto text-justify space-y-4 text-sm md:text-base leading-relaxed text-black font-sans">
-                    
+
                     {{-- Parte A: Representante Legal --}}
                     <div id="parte-a">
                         <p>Entre los suscritos a saber, <span class="font-bold">JUAN GONZÁLEZ TALERO,</span> mayor de edad y vecino de Bogotá, identificado con la C.C. No 79.863.883 de Bogotá, obrando en calidad de Representante Legal del COLEGIO BILINGÜE CEDAM, con NIT. 79863883-7, institución educativa con reconocimiento oficial de estudios de la Secretaria de Educación Distrital No 02530 No. 14-023 No.14032 para EDUCACIÓN PREESCOLAR BILINGÜE (Grados PREKINDER, KÍNDER y TRANSICIÓN), EDUCACIÓN BÁSICA ciclos de PRIMARIA BILINGÜE y SECUNDARIA BILINGÜE, EDUCACIÓN MEDIA BILINGÜE ACADÉMICA CON ESPECIALIDAD ARTÍSTICA, y quien en adelante se denominará EL COLEGIO, y </p>
@@ -130,23 +130,23 @@
                     {{-- Datos Padres --}}
                     <div id="padre">
                         <p>
-                            <span class="font-bold">PADRES Y/O ACUDIENTE:</span> 
-                            <span class="font-bold underline">{{ $fatherName }}</span>, 
+                            <span class="font-bold">PADRES Y/O ACUDIENTE:</span>
+                            <span class="font-bold underline">{{ $fatherName }}</span>,
                             <span class="font-bold">CC. No:</span> <span class="font-bold underline">{{ $fatherCc }}</span><br>
-                            <span class="font-bold">RESIDENCIADO Y DOMICILIADO EN</span> <span class="font-bold underline">{{ $address }}</span> 
-                            <span class="font-bold">CON DIRECCIÓN ELECTRÓNICA</span> <span class="font-bold underline">{{ $fatherEmail }}</span> 
-                            <span class="font-bold">Y CELULAR</span> <span class="font-bold underline">{{ $fatherPhone }}</span> 
+                            <span class="font-bold">RESIDENCIADO Y DOMICILIADO EN</span> <span class="font-bold underline">{{ $address }}</span>
+                            <span class="font-bold">CON DIRECCIÓN ELECTRÓNICA</span> <span class="font-bold underline">{{ $fatherEmail }}</span>
+                            <span class="font-bold">Y CELULAR</span> <span class="font-bold underline">{{ $fatherPhone }}</span>
                         </p>
                     </div>
 
                     <div id="madre">
                         <p>
-                            <span class="font-bold">PADRES Y/O ACUDIENTE:</span> 
-                            <span class="font-bold underline">{{ $motherName }}</span>, 
+                            <span class="font-bold">PADRES Y/O ACUDIENTE:</span>
+                            <span class="font-bold underline">{{ $motherName }}</span>,
                             <span class="font-bold">CC. No:</span> <span class="font-bold underline">{{ $motherCc }}</span><br>
-                            <span class="font-bold">RESIDENCIADO Y DOMICILIADO EN</span> <span class="font-bold underline">{{ $address }}</span> 
-                            <span class="font-bold">CON DIRECCIÓN ELECTRÓNICA</span> <span class="font-bold underline">{{ $motherEmail }}</span> 
-                            <span class="font-bold">Y CELULAR</span> <span class="font-bold underline">{{ $motherPhone }}</span> 
+                            <span class="font-bold">RESIDENCIADO Y DOMICILIADO EN</span> <span class="font-bold underline">{{ $address }}</span>
+                            <span class="font-bold">CON DIRECCIÓN ELECTRÓNICA</span> <span class="font-bold underline">{{ $motherEmail }}</span>
+                            <span class="font-bold">Y CELULAR</span> <span class="font-bold underline">{{ $motherPhone }}</span>
                         </p>
                     </div>
 
@@ -159,15 +159,15 @@
                         <p>
                             ESTUDIANTE: <span class="font-bold underline uppercase">{{ $studentName }}</span>,
                             el cual se regirá por las siguientes cláusulas: <br><br>
-                            
+
                             <span class="font-bold">PRIMERA - DEFINICIÓN DEL CONTRATO:</span> En concordancia con el Artículo 95 de la Ley 115 de 1994 el presente contrato formaliza la vinculación del EDUCANDO al servicio educativo que ofrece EL COLEGIO y compromete a las partes y al EDUCANDO en las obligaciones legales y pedagógicas tendientes a hacer efectiva la prestación del servicio público educativo en Institución privada, obligaciones que son colectivas y esenciales para la consecución del objeto y de los fines comunes, toda vez que el derecho a la educación se considera Derecho - Deber. Siendo este un Contrato de Cooperación Educativa que obedece a las disposiciones constitucionales en las cuales se establece una responsabilidad compartida de la educación, en donde concurren obligaciones de los educadores, los educandos, los padres y/o acudientes, tendientes a hacer efectiva la prestación del servicio público educativo como función social, por parte de los Colegios Privados, de manera que el incumplimiento de cualquiera de las obligaciones adquiridas por los contratantes hace imposible la consecución del fin común. Por tanto, las obligaciones que se adquieren en el presente contrato son correlativas y esenciales para el logro de los objetivos educacionales y por ende de los fines establecidos en el artículo 5º de la Ley 115 de 1994 y el P.E.I.<br><br>
-                            
+
                             <span class="font-bold">SEGUNDA - OBJETO:</span> El objeto del presente Contrato de Servicios Educativos, es procurar la formación integral del EDUCANDO mediante la reciproca complementación de esfuerzos del mismo, de los PADRES DE FAMILIA Y/O ACUDIENTES y del COLEGIO con la búsqueda del pleno desarrollo de la personalidad del EDUCANDO y de un excelente rendimiento académico en el ejercicio del programa curricular correspondiente al grado para lo cual el COLEGIO por intermedio de los docentes, elementos didácticos, plan de estudios y herramientas diferenciales promoverá el aprendizaje del EDUCANDO.<br><br>
-                            
-                            <span class="font-bold">TERCERA: DURACIÓN Y RENOVACIÓN:</span> El presente Contrato de Servicios Educativos tendrá una vigencia de Un (1) año lectivo Escolar (10 meses), contado a partir del Primero (1) de febrero de 2026, hasta el (30) de noviembre de 2026 y su ejecución será sucesiva por periodos mensuales. El presente contrato NO tendrá una renovación automática, deberá suscribirse nuevo documento con similares características siempre y cuando el EDUCANDO y los PADRES Y/O ACUDIENTE hayan cumplido satisfactoriamente las obligaciones pactadas en el presente documento, así como del Manual de Convivencia de la institución y demás disposiciones internas de obligatorio cumplimiento.<br><br>
-                            
+
+                            <span class="font-bold">TERCERA: DURACIÓN Y RENOVACIÓN:</span> El presente Contrato de Servicios Educativos tendrá una vigencia de Un (1) año lectivo Escolar (10 meses), contado a partir del Primero (1) de febrero de 2027, hasta el (30) de noviembre de 2027 y su ejecución será sucesiva por periodos mensuales. El presente contrato NO tendrá una renovación automática, deberá suscribirse nuevo documento con similares características siempre y cuando el EDUCANDO y los PADRES Y/O ACUDIENTE hayan cumplido satisfactoriamente las obligaciones pactadas en el presente documento, así como del Manual de Convivencia de la institución y demás disposiciones internas de obligatorio cumplimiento.<br><br>
+
                             <span class="font-bold">CUARTO: PRESENCIALIDAD, ALTERNANCIA Y VIRTUALIDAD:</span> EI COLEGIO BILINGÜE CEDAM prestará el servicio educativo de manera presencial, conforme a las disposiciones de la Secretaria de Educación Distrital, las autoridades sanitarias distritales competentes, en caso de fuerza mayor, orden de autoridad competente o circunstancias que afecten la seguridad, salud o integridad de la comunidad educativa CEDAM, sea necesario adoptar temporalmente modalidades de educación virtual, remota o híbrida, el COLEGIO podrá implementar dichas estrategias sin que ello constituya incumplimiento del presente contrato ni modifique el valor pactado por concepto de matrícula o pensión. El COLEGIO garantizará la calidad del servicio educativo en cualquiera de las modalidades que se adopten, y los PADRES DE FAMILIA Y/O ACUDIENTES se comprometen a apoyar el proceso académico del EDUCANDO, asegurando el cumplimiento de sus deberes escolares y el uso adecuado de las herramientas tecnológicas dispuestas por la institución.<br><br>
-                            
+
                             <span class="font-bold">PARÁGRAFO:</span> EI COLEGIO adoptará las medidas de bioseguridad, prevención y autocuidado que determinen las autoridades competentes y promoverá entre sus estudiantes la responsabilidad individual y colectiva frente al bienestar de la comunidad educativa.
                         </p>
                     </div>
@@ -177,7 +177,7 @@
                         <p>
                             <span class="font-bold">QUINTA. VALOR:</span> EI presente Contrato de Servicios Educativos tiene un costo de:<br>
                             NOMBRE ESTUDIANTE: <span class="font-bold underline uppercase">{{ $studentName }}</span><br>
-                            CURSO 2026: <span class="font-bold underline uppercase">{{ $studentGrade }}</span><br>
+                            CURSO 2027: <span class="font-bold underline uppercase">{{ $studentGrade }}</span><br>
                             VALOR MATRÍCULA: <span class="font-bold underline">$ {{ $matricula }}</span> Pesos Colombianos.<br>
                             VALOR PENSIÓN MENSUAL: <span class="font-bold underline">$ {{ $pension }}</span> Pesos Colombianos.
                         </p>
@@ -186,7 +186,7 @@
                     {{-- Parte D: Resto de Clausulas (Texto Completo) --}}
                     <div id="parte-d">
                         <p>
-                            pagaderos por los PADRES DE FAMILIA Y/O ACUDIENTES solidariamente, los primeros siete (7) días calendario de cada mes a partir de febrero de 2026 hasta el final de su vigencia en noviembre de 2026, en caso de no cumplir este plazo, a partir del día siguiente se cobrarán intereses de mora a la tasa máxima legal vigente por cada día de no omisión en un mismo mes. Si el responsable no cancela el valor de la pensión pasados los primeros siete (7) días del mes, deberá cancelar un recargo administrativo de gestión de recaudo, equivalente a veinte mil pesos ($20.000) por cada mes de retraso. Este valor se adicionará a la factura de los costos educativos del mes y permanecerá vigente hasta que se cumpla con la obligación. El retardo en el pago, causará además pérdida de beneficios económicos, como becas, apoyos, auxilios entre otros.<br><br>
+                            pagaderos por los PADRES DE FAMILIA Y/O ACUDIENTES solidariamente, los primeros siete (7) días calendario de cada mes a partir de febrero de 2027 hasta el final de su vigencia en noviembre de 2027, en caso de no cumplir este plazo, a partir del día siguiente se cobrarán intereses de mora a la tasa máxima legal vigente por cada día de no omisión en un mismo mes. Si el responsable no cancela el valor de la pensión pasados los primeros siete (7) días del mes, deberá cancelar un recargo administrativo de gestión de recaudo, equivalente a veinte mil pesos ($20.000) por cada mes de retraso. Este valor se adicionará a la factura de los costos educativos del mes y permanecerá vigente hasta que se cumpla con la obligación. El retardo en el pago, causará además pérdida de beneficios económicos, como becas, apoyos, auxilios entre otros.<br><br>
 
                             <span class="font-bold">SEXTA.- SERVICIOS ADICIONALES Y EXTRACURRICULARES:</span> Los servicios complementarios, tales como ruta escolar, onces escolares, almuerzo, jornada adicional y actividades extracurriculares (como curso de inglés, ensamble musical, técnica vocal, ballet, fútbol, ritmos latinos, entre otros), son de carácter opcional y se prestan de manera independiente al servicio educativo principal, Los valores correspondientes a estos servicios son fijos y mensuales, y se mantienen durante todo el mes calendario, sin ajustes por días no asistidos ni por los periodos vacacionales previstos en el calendario académico. En caso de que el Padre de familia, acudiente o responsable de los pagos desee suspender la participación del estudiante en alguno de estos servicios, deberá informarlo al Colegio con una antelación mínima de cinco (5) días antes de finalizar el mes en curso; de lo contrario, se entenderá que el servicio continúa activo y se generará el cobro correspondiente al mes siguiente, los valores de estos servicios no hacen parte de la matrícula ni de la pensión escolar, y su pago corresponde a una obligación independiente, derivada de la prestación efectiva de cada servicio.<br><br>
 
@@ -210,7 +210,7 @@
 
                             <span class="font-bold">DIECISIETE: RETIRO TEMPORAL DEL SERVICIO:</span> La ausencia del EDUCANDO en forma temporal o total dentro del mes por enfermedad, por intercambios, caso fortuito o fuerza mayor, no dará el derecho a los Padres de Familia y/o Acudientes a descontar suma alguna de lo obligado a pagar o a que El Colegio haga devoluciones o abonos posteriores.<br><br>
 
-                            <span class="font-bold">DIECIOCHO: REINTEGRO DEL VALOR DE LA MATRÍCULA:</span> Cuando se matricula a un estudiante y se decide su retiro, el responsable jurídico debe informar por escrito al COLEGIO BILINGÜE CEDAM antes que se inicien las labores académicas escolares al veintiséis del mes de Enero de 2026 y en este caso el interesado tiene derecho a que se le devuelva el 50% del valor de la matricula, de lo contrario no se hará reintegro. DEVOLUCIÓN DE COSTOS EDUCATIVOS: Si el estudiante es retirado por los padres de familia antes de que inicie el mes escolar, este deberá informar por escrito al área de coordinación y al área financiera y el padre de familia no deberá pagar el mes siguiente del mes en que fue retirado. Pero si avisa dentro del mes en curso deberá pagar la totalidad del valor del mes.<br><br>
+                            <span class="font-bold">DIECIOCHO: REINTEGRO DEL VALOR DE LA MATRÍCULA:</span> Cuando se matricula a un estudiante y se decide su retiro, el responsable jurídico debe informar por escrito al COLEGIO BILINGÜE CEDAM antes que se inicien las labores académicas escolares al veintiséis del mes de Enero de 2027 y en este caso el interesado tiene derecho a que se le devuelva el 50% del valor de la matricula, de lo contrario no se hará reintegro. DEVOLUCIÓN DE COSTOS EDUCATIVOS: Si el estudiante es retirado por los padres de familia antes de que inicie el mes escolar, este deberá informar por escrito al área de coordinación y al área financiera y el padre de familia no deberá pagar el mes siguiente del mes en que fue retirado. Pero si avisa dentro del mes en curso deberá pagar la totalidad del valor del mes.<br><br>
 
                             <span class="font-bold">DIECINUEVE: AUTORIZACIÓN DE CONSULTA Y REPORTE:</span> LOS PADRES DE FAMILIA Y/O ACUDIENTES, autorizan al COLEGIO BILINGÜE CEDAM o a quien se determine, a consultar su situación crediticia y financiera, a reportar el estado de sus obligaciones para con el plantel a las Centrales de Riesgo existentes y a aplicar sus pagos en primer lugar a las sanciones establecidas contractualmente y por último a las pensiones (Artículo 1.653 del C.C.) <br><br>
 
@@ -261,16 +261,16 @@
         const element = document.getElementById('tres');
         const width = window.innerWidth;
         const format = width > 768 ? 'a2' : 'a2';
-        
+
         const opt = {
-            margin:       0, 
+            margin:       0,
             filename:     'Boletin_{{ $studentName }}.pdf',
             image:        { type: 'jpeg', quality: 0.98 },
-            html2canvas:  { scale: 2, useCORS: true }, 
-            jsPDF:        { unit: 'in', format: format, orientation: 'portrait' } 
+            html2canvas:  { scale: 2, useCORS: true },
+            jsPDF:        { unit: 'in', format: format, orientation: 'portrait' }
         };
 
-  
+
         html2pdf()
             .set(opt)
             .from(element)
