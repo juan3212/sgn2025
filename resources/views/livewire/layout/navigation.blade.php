@@ -34,6 +34,9 @@ new class extends Component {
                     <x-nav-link :href="route('matricula')" :active="request()->routeIs('matricula')" wire:navigate>
                         {{ __('Matrícula') }}
                     </x-nav-link>
+                    <x-nav-link :href="route('boletin')" :active="request()->routeIs('boletin')" wire:navigate>
+                        {{ __('Boletin') }}
+                    </x-nav-link>
                     @else
                         @can('administracion general')
                         <x-nav-link :href="route('dashboard-administrador')" :active="request()->routeIs('dashboard-administrador')" wire:navigate>
@@ -156,6 +159,9 @@ new class extends Component {
             @role('estudiante')
             <x-responsive-nav-link :href="route('matricula')" :active="request()->routeIs('matricula')" wire:navigate>
                 {{ __('Matrícula') }}
+            </x-responsive-nav-link>
+            <x-responsive-nav-link :href="route('boletin')" :active="request()->routeIs('boletin')" wire:navigate>
+                {{ __('Boletin') }}
             </x-responsive-nav-link>
             @else
                 @can('administracion general')

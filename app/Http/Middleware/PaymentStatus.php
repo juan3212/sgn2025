@@ -66,6 +66,7 @@ class PaymentStatus
         $rutaActualEsPermitida =
             //$request->routeIs("boletin") ||
             $request->routeIs("dashboard-estudiantes") ||
+            $request->routeIs("boletin") ||
             $request->routeIs("matricula"); //||
             //$request->routeIs("dashboard");
 
