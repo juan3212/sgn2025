@@ -47,7 +47,7 @@
             fetch(`/gestion-pagos/change-state/${id}/${tipo}`, {
                 method: 'POST',
                 headers: {
-                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') ?? '',
                     'Accept': 'application/json',
                 },
             })
@@ -66,6 +66,8 @@
                         confirmButtonText: 'OK'
                     });
                     $('#estudiantesTable').DataTable().ajax.reload();
+                } else {
+                    throw new Error(data.message || 'Error');
                 }
             })
             .catch(() => {
