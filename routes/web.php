@@ -360,7 +360,7 @@ Route::get("gestion-pagos/data", [
     ->middleware(["auth"])
     ->name("gestion-pagos.data");
 
-Route::get("gestion-pagos/change-state/{id}/{tipo}", [
+Route::post("gestion-pagos/change-state/{id}/{tipo}", [
     App\Http\Controllers\administrador\GestionPagosController::class,
     "cambiarEstadoPago",
 ])
