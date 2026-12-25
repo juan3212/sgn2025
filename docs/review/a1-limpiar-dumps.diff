@@ -1,0 +1,1240 @@
+diff --git a/app/Imports/UsersImportTeachers.php b/app/Imports/UsersImportTeachers.php
+index f55a5e2..634b555 100644
+--- a/app/Imports/UsersImportTeachers.php
++++ b/app/Imports/UsersImportTeachers.php
+@@ -3,39 +3,38 @@
+ namespace App\Imports;
+ 
+ use App\Models\Usuario;
++use Illuminate\Support\Facades\Hash;
+ use Maatwebsite\Excel\Concerns\ToModel;
+ use Maatwebsite\Excel\Concerns\WithHeadingRow;
+-use Illuminate\Support\Facades\Hash;
+ 
+ class UsersImportTeachers implements ToModel, WithHeadingRow
+ {
+     /**
+-    * @param array $row
+-    *
+-    * @return \Illuminate\Database\Eloquent\Model|null
+-    */
++     * @return \Illuminate\Database\Eloquent\Model|null
++     */
+     public function model(array $row)
+     {
+         try {
+-        foreach ($row as $key => $value) {
+-            if($value == null){
+-                return null;
++            foreach ($row as $key => $value) {
++                if ($value == null) {
++                    return null;
++                }
++                $usuario = Usuario::updateOrCreate(
++                    ['nuip' => $row['nuip']],
++                    [
++                        'nombre' => $row['nombre'],
++                        'apellido' => $row['apellido'],
++                        'correo' => $row['correo'],
++                        'password_hash' => Hash::make($row['password']),
++                    ]
++                );
++                $usuario->assignRole('profesor');
++                $usuario->save();
+             }
+-            $usuario = Usuario::updateOrCreate(
+-                ['nuip' => $row['nuip']],
+-                [
+-                    'nombre' => $row['nombre'],
+-                    'apellido' => $row['apellido'],
+-                    'correo' => $row['correo'],
+-                    'password_hash' => Hash::make($row['password']),
+-                ]
+-            );
+-            $usuario->assignRole('profesor');
+-            $usuario->save();
+-        }
+         } catch (\Exception $e) {
+-            dd($e->getMessage());
+-            return $e->getMessage();
++            report($e);
++
++            return null;
+         }
+     }
+ }
+diff --git a/app/Livewire/Forms/CompetenciasForm.php b/app/Livewire/Forms/CompetenciasForm.php
+index c8a82c5..617b1c5 100644
+--- a/app/Livewire/Forms/CompetenciasForm.php
++++ b/app/Livewire/Forms/CompetenciasForm.php
+@@ -1,34 +1,45 @@
+ <?php
+ 
+ namespace App\Livewire\Forms;
+-use Illuminate\Support\Facades\Auth;
+-use App\Models\Materia;
+-use App\Models\Competencia;
+-use App\Models\Periodo;
++
+ use App\Http\Controllers\CompetenciasServiceController;
++use App\Models\Competencia;
++use Illuminate\Support\Facades\Auth;
+ use Illuminate\Support\Facades\DB;
+ use Livewire\Component;
+ 
+ class CompetenciasForm extends Component
+ {
+     public $isTeacher;
++
+     public $subjects;
++
+     public $periodos;
++
+     public $teacher_id;
++
+     public $teacherSelected;
++
+     public $porcentaje;
++
+     public $periodoSelected;
++
+     public $search;
++
+     public $competenceName;
++
+     public $competenceDescription;
++
+     public $selectedSubjects = [];
++
+     public $paginationInfo = [];
++
+     protected $competenciaService;
+ 
+     public function boot(CompetenciasServiceController $competenciasServiceController)
+     {
+         $this->competenciaService = $competenciasServiceController;
+-        
++
+         $user = Auth::user();
+         $this->isTeacher = $user->hasRole('profesor');
+         if ($this->isTeacher) {
+@@ -41,14 +52,14 @@ public function updatedSearch()
+         $this->subjects = $this->competenciaService->getSubjects($this->search, $this->teacher_id);
+     }
+ 
+-
+-    public function submit(){
++    public function submit()
++    {
+         $this->validate([
+             'selectedSubjects' => 'required|array|min:1',
+             'competenceName' => 'required|string|max:255',
+             'competenceDescription' => 'required|string|max:1000',
+-            'periodoSelected' =>'required|integer',
+-            'porcentaje' => 'required|numeric|min:0|max:100'
++            'periodoSelected' => 'required|integer',
++            'porcentaje' => 'required|numeric|min:0|max:100',
+         ], [
+             'selectedSubjects.required' => 'Debes seleccionar al menos una materia.',
+             'competenceName.required' => 'El nombre de la competencia es obligatorio.',
+@@ -59,7 +70,6 @@ public function submit(){
+             'porcentaje.min' => 'El porcentaje debe ser mayor o igual a 1.',
+             'porcentaje.max' => 'El porcentaje debe ser menor o igual a 100.',
+         ]);
+-        
+ 
+         try {
+             DB::beginTransaction();
+@@ -69,7 +79,7 @@ public function submit(){
+                 'nombre' => $this->competenceName,
+                 'descripcion' => $this->competenceDescription,
+                 'porcentaje' => $this->porcentaje,
+-                'periodo_id' =>$this->periodoSelected,
++                'periodo_id' => $this->periodoSelected,
+                 'profesor_id' => $this->teacher_id,
+             ]);
+ 
+@@ -83,15 +93,16 @@ public function submit(){
+             session()->flash('message', 'Competencia creada exitosamente.');
+         } catch (\Exception $e) {
+             DB::rollBack();
+-            dd($e);
++            report($e);
+             session()->flash('error', 'Ocurrió un error al crear la competencia. Por favor, intenta nuevamente.');
+         }
+     }
+ 
+     public function render()
+     {
+-        
++
+         $this->periodos = $this->competenciaService->getPeriodo();
++
+         return view('livewire.forms.competencias-form');
+     }
+ }
+diff --git a/app/Livewire/Pages/Administrador/Certificados.php b/app/Livewire/Pages/Administrador/Certificados.php
+index 8e950d1..49085ed 100644
+--- a/app/Livewire/Pages/Administrador/Certificados.php
++++ b/app/Livewire/Pages/Administrador/Certificados.php
+@@ -7,129 +7,130 @@
+ class Certificados extends Component
+ {
+     public $usuarioId;
++
+     public $groupedMaterias = [];
+ 
+     // Definimos las estructuras como propiedades protegidas
+     protected $subjectGroups = [
+-        ["name" => "Educación artística", "type" => "arts"],
++        ['name' => 'Educación artística', 'type' => 'arts'],
+         [
+-            "name" => "Educación física, recreación y deportes",
+-            "type" => "sport",
++            'name' => 'Educación física, recreación y deportes',
++            'type' => 'sport',
+         ],
+         [
+-            "name" => "Humanidades, lengua castellana e idiomas extranjeros",
+-            "type" => "language",
++            'name' => 'Humanidades, lengua castellana e idiomas extranjeros',
++            'type' => 'language',
+         ],
+-        ["name" => "Tecnología e informática", "type" => "tech"],
+-        ["name" => "Matemáticas", "type" => "math"],
++        ['name' => 'Tecnología e informática', 'type' => 'tech'],
++        ['name' => 'Matemáticas', 'type' => 'math'],
+         [
+-            "name" => "Ciencias naturales y educación ambiental",
+-            "type" => "science",
++            'name' => 'Ciencias naturales y educación ambiental',
++            'type' => 'science',
+         ],
+         [
+-            "name" => "Ciencias sociales, historia, geografía",
+-            "type" => "social",
++            'name' => 'Ciencias sociales, historia, geografía',
++            'type' => 'social',
+         ],
+-        ["name" => "Convivencia Escolar", "type" => "environment"],
+-        ["name" => "Educación religiosa", "type" => "religion"],
+-        ["name" => "Educación ética y en valores humanos", "type" => "ethics"],
+-        ["name" => "Otras", "type" => "other"], // Categoría por defecto
++        ['name' => 'Convivencia Escolar', 'type' => 'environment'],
++        ['name' => 'Educación religiosa', 'type' => 'religion'],
++        ['name' => 'Educación ética y en valores humanos', 'type' => 'ethics'],
++        ['name' => 'Otras', 'type' => 'other'], // Categoría por defecto
+     ];
+ 
+     protected $subjectsTree = [
+         [
+-            "name" => "ARTISTIC EXPRESSION",
+-            "esName" => "Expresión artística",
+-            "type" => "arts",
++            'name' => 'ARTISTIC EXPRESSION',
++            'esName' => 'Expresión artística',
++            'type' => 'arts',
+         ],
+-        ["name" => "ARTS", "esName" => "Artes", "type" => "arts"],
+-        ["name" => "DRAMA", "esName" => "Drama", "type" => "arts"],
+-        ["name" => "MUSIC", "esName" => "Música", "type" => "arts"],
+-        ["name" => "DANCING", "esName" => "Danzas", "type" => "arts"],
++        ['name' => 'ARTS', 'esName' => 'Artes', 'type' => 'arts'],
++        ['name' => 'DRAMA', 'esName' => 'Drama', 'type' => 'arts'],
++        ['name' => 'MUSIC', 'esName' => 'Música', 'type' => 'arts'],
++        ['name' => 'DANCING', 'esName' => 'Danzas', 'type' => 'arts'],
+         [
+-            "name" => "MUSICAL DRAMA",
+-            "esName" => "Drama musical",
+-            "type" => "sport",
++            'name' => 'MUSICAL DRAMA',
++            'esName' => 'Drama musical',
++            'type' => 'sport',
+         ],
+         [
+-            "name" => "PHYSICAL EDUCATION",
+-            "esName" => "Educación física",
+-            "type" => "sport",
++            'name' => 'PHYSICAL EDUCATION',
++            'esName' => 'Educación física',
++            'type' => 'sport',
+         ],
+         [
+-            "name" => "CALLIGRAPHY",
+-            "esName" => "Caligrafía",
+-            "type" => "language",
++            'name' => 'CALLIGRAPHY',
++            'esName' => 'Caligrafía',
++            'type' => 'language',
+         ],
+-        ["name" => "ENGLISH", "esName" => "Inglés", "type" => "language"],
++        ['name' => 'ENGLISH', 'esName' => 'Inglés', 'type' => 'language'],
+         [
+-            "name" => "ENGLISH USAGE",
+-            "esName" => "Uso del Inglés",
+-            "type" => "language",
++            'name' => 'ENGLISH USAGE',
++            'esName' => 'Uso del Inglés',
++            'type' => 'language',
+         ],
+         [
+-            "name" => "HUMANITIES AND SPANISH LANGUAGE",
+-            "esName" => "Humanidades y lengua castellana",
+-            "type" => "language",
++            'name' => 'HUMANITIES AND SPANISH LANGUAGE',
++            'esName' => 'Humanidades y lengua castellana',
++            'type' => 'language',
+         ],
+-        ["name" => "SPANISH", "esName" => "Español", "type" => "language"],
+-        ["name" => "LITERACY", "esName" => "Literatura", "type" => "language"],
+-        ["name" => "PHILOSOPHY", "esName" => "Filosofía", "type" => "language"],
+-        ["name" => "FRENCH", "esName" => "Francés", "type" => "language"],
++        ['name' => 'SPANISH', 'esName' => 'Español', 'type' => 'language'],
++        ['name' => 'LITERACY', 'esName' => 'Literatura', 'type' => 'language'],
++        ['name' => 'PHILOSOPHY', 'esName' => 'Filosofía', 'type' => 'language'],
++        ['name' => 'FRENCH', 'esName' => 'Francés', 'type' => 'language'],
+         [
+-            "name" => "INTERACTIVE ENGLISH",
+-            "esName" => "Inglés interactivo",
+-            "type" => "language",
++            'name' => 'INTERACTIVE ENGLISH',
++            'esName' => 'Inglés interactivo',
++            'type' => 'language',
+         ],
+         [
+-            "name" => "SYSTEMS AND DESIGN",
+-            "esName" => "Sistemas",
+-            "type" => "tech",
++            'name' => 'SYSTEMS AND DESIGN',
++            'esName' => 'Sistemas',
++            'type' => 'tech',
+         ],
+-        ["name" => "MATH", "esName" => "Matemáticas", "type" => "math"],
+-        ["name" => "SABER", "esName" => "Saber", "type" => "math"],
++        ['name' => 'MATH', 'esName' => 'Matemáticas', 'type' => 'math'],
++        ['name' => 'SABER', 'esName' => 'Saber', 'type' => 'math'],
+         [
+-            "name" => "MATHEMATICAL LOGIC CONNECTION",
+-            "esName" => "Matemáticas y conexión lógica",
+-            "type" => "math",
++            'name' => 'MATHEMATICAL LOGIC CONNECTION',
++            'esName' => 'Matemáticas y conexión lógica',
++            'type' => 'math',
+         ],
+-        ["name" => "PHYSICS", "esName" => "Física", "type" => "science"],
+-        ["name" => "CHEMISTRY", "esName" => "Química", "type" => "science"],
++        ['name' => 'PHYSICS', 'esName' => 'Física', 'type' => 'science'],
++        ['name' => 'CHEMISTRY', 'esName' => 'Química', 'type' => 'science'],
+         [
+-            "name" => "SCIENCE",
+-            "esName" => "Ciencias Naturales",
+-            "type" => "science",
++            'name' => 'SCIENCE',
++            'esName' => 'Ciencias Naturales',
++            'type' => 'science',
+         ],
+         [
+-            "name" => "SOCIAL STUDIES",
+-            "esName" => "Ciencias Sociales",
+-            "type" => "social",
++            'name' => 'SOCIAL STUDIES',
++            'esName' => 'Ciencias Sociales',
++            'type' => 'social',
+         ],
+         [
+-            "name" => "ETHICS AND SOCIAL COEXISTENCE",
+-            "esName" => "Ética y valores humanos",
+-            "type" => "ethics",
++            'name' => 'ETHICS AND SOCIAL COEXISTENCE',
++            'esName' => 'Ética y valores humanos',
++            'type' => 'ethics',
+         ],
+-        ["name" => "RELIGION", "esName" => "Religión", "type" => "religion"],
++        ['name' => 'RELIGION', 'esName' => 'Religión', 'type' => 'religion'],
+         [
+-            "name" => "SOCIAL AND CULTURAL ENVIRONMENT",
+-            "esName" => "Ciencias sociales y culturales",
+-            "type" => "social",
++            'name' => 'SOCIAL AND CULTURAL ENVIRONMENT',
++            'esName' => 'Ciencias sociales y culturales',
++            'type' => 'social',
+         ],
+         [
+-            "name" => "POLITICAL SCIENCES",
+-            "esName" => "Ciencias politicas",
+-            "type" => "social",
++            'name' => 'POLITICAL SCIENCES',
++            'esName' => 'Ciencias politicas',
++            'type' => 'social',
+         ],
+         [
+-            "name" => "SCHOOL BEHAVIOR",
+-            "esName" => "Convivencia Escolar",
+-            "type" => "environment",
++            'name' => 'SCHOOL BEHAVIOR',
++            'esName' => 'Convivencia Escolar',
++            'type' => 'environment',
+         ],
+         [
+-            "name" => "PARENT'S COMMITMENT",
+-            "esName" => "Compromiso de los padres",
+-            "type" => "environment",
++            'name' => "PARENT'S COMMITMENT",
++            'esName' => 'Compromiso de los padres',
++            'type' => 'environment',
+         ],
+     ];
+ 
+@@ -142,9 +143,9 @@ public function mount($usuarioId)
+     public function generarInforme()
+     {
+         // 1. Obtener Estudiante
+-        $estudiante = Usuario::with("grado", "grupo")->find($this->usuarioId);
++        $estudiante = Usuario::with('grado', 'grupo')->find($this->usuarioId);
+ 
+-        if (!$estudiante) {
++        if (! $estudiante) {
+             return []; // O manejar error
+         }
+ 
+@@ -163,50 +164,48 @@ public function generarInforme()
+ 
+         // 3. Obtener Materias del estudiante
+         $materias = Materia::select(
+-            "materias.id",
+-            "base_materia.nombre_materia",
+-            "materias.intensidad_horaria",
++            'materias.id',
++            'base_materia.nombre_materia',
++            'materias.intensidad_horaria',
+         )
+             ->join(
+-                "base_materia",
+-                "base_materia.id",
+-                "=",
+-                "materias.materia_id",
++                'base_materia',
++                'base_materia.id',
++                '=',
++                'materias.materia_id',
+             )
+-            ->where("materias.grado_id", $estudiante->grado_id)
+-            ->where("materias.grupo_id", $estudiante->grupo_id)
++            ->where('materias.grado_id', $estudiante->grado_id)
++            ->where('materias.grupo_id', $estudiante->grupo_id)
+             ->get();
+ 
+-        $materiaIds = $materias->pluck("id")->toArray();
++        $materiaIds = $materias->pluck('id')->toArray();
+ 
+         // 4. Obtener Notas Finales
+         $notasFinales = NotaFinalMateria::where(
+-            "estudiante_id",
++            'estudiante_id',
+             $estudiante->id,
+         )
+-            ->where("periodo_id", "<=", $periodoId)
+-            ->whereIn("materia_id", $materiaIds)
++            ->where('periodo_id', '<=', $periodoId)
++            ->whereIn('materia_id', $materiaIds)
+             ->get()
+-            ->groupBy("materia_id");
+-
+-        dump($notasFinales);
++            ->groupBy('materia_id');
+ 
+         // 5. Obtener Notas Recuperación
+         $notasRecuperacion = NotaRecuperacion::where(
+-            "estudiante_id",
++            'estudiante_id',
+             $estudiante->id,
+         )
+-            ->whereIn("materia_id", $materiaIds)
++            ->whereIn('materia_id', $materiaIds)
+             ->get()
+-            ->groupBy("materia_id");
++            ->groupBy('materia_id');
+ 
+         // 6. Estructura Base de Agrupación
+         // Inicializamos el array con los grupos vacíos para mantener el orden
+         $grouped = [];
+         foreach ($this->subjectGroups as $group) {
+-            $grouped[$group["type"]] = [
+-                "name" => $group["name"],
+-                "materias" => [],
++            $grouped[$group['type']] = [
++                'name' => $group['name'],
++                'materias' => [],
+             ];
+         }
+ 
+@@ -221,7 +220,7 @@ public function generarInforme()
+ 
+             foreach ($notas as $nota) {
+                 $notaRecuperacion = $recuperaciones
+-                    ->where("periodo_id", $nota->periodo_id)
++                    ->where('periodo_id', $nota->periodo_id)
+                     ->first();
+ 
+                 if ($notaRecuperacion) {
+@@ -243,36 +242,35 @@ public function generarInforme()
+ 
+             // Construir el objeto de la materia
+             $datosMateria = [
+-                "nombre_original" => $materia->nombre_materia,
+-                "nombre_es" => $detalles["esName"],
+-                "ih" => $materia->intensidad_horaria,
+-                "promedio" => $promedioFinal,
++                'nombre_original' => $materia->nombre_materia,
++                'nombre_es' => $detalles['esName'],
++                'ih' => $materia->intensidad_horaria,
++                'promedio' => $promedioFinal,
+                 // Puedes agregar aquí más detalles como notas por periodo si la vista lo requiere
+             ];
+ 
+             // Asignar al grupo correspondiente
+-            $type = $detalles["type"];
++            $type = $detalles['type'];
+ 
+             if (isset($grouped[$type])) {
+-                $grouped[$type]["materias"][] = $datosMateria;
++                $grouped[$type]['materias'][] = $datosMateria;
+             } else {
+                 // Si no encuentra grupo, crea uno genérico o lo mete en 'other'
+-                if (!isset($grouped["other"])) {
+-                    $grouped["other"] = [
+-                        "name" => "Otras Asignaturas",
+-                        "materias" => [],
++                if (! isset($grouped['other'])) {
++                    $grouped['other'] = [
++                        'name' => 'Otras Asignaturas',
++                        'materias' => [],
+                     ];
+                 }
+-                $grouped["other"]["materias"][] = $datosMateria;
++                $grouped['other']['materias'][] = $datosMateria;
+             }
+         }
+ 
+         // Filtrar grupos que quedaron vacíos (opcional)
+         $this->groupedMaterias = array_filter($grouped, function ($grupo) {
+-            return count($grupo["materias"]) > 0;
++            return count($grupo['materias']) > 0;
+         });
+ 
+-        dd($this->groupedMaterias);
+         return $this->groupedMaterias;
+     }
+ 
+@@ -284,21 +282,22 @@ private function getSubjectDetails($nombreMateria)
+         $nombreUpper = trim(strtoupper($nombreMateria));
+ 
+         foreach ($this->subjectsTree as $subject) {
+-            if ($subject["name"] === $nombreUpper) {
++            if ($subject['name'] === $nombreUpper) {
+                 return [
+-                    "esName" => $subject["esName"],
+-                    "type" => strtolower($subject["type"]),
++                    'esName' => $subject['esName'],
++                    'type' => strtolower($subject['type']),
+                 ];
+             }
+         }
+ 
+         return [
+-            "esName" => $nombreMateria, // Si no encuentra traducción, usa el original
+-            "type" => "other",
++            'esName' => $nombreMateria, // Si no encuentra traducción, usa el original
++            'type' => 'other',
+         ];
+     }
++
+     public function render()
+     {
+-        return view("livewire.pages.administrador.certificados");
++        return view('livewire.pages.administrador.certificados');
+     }
+ }
+diff --git a/app/Livewire/Pages/Profesores/Notas.php b/app/Livewire/Pages/Profesores/Notas.php
+index a33a267..db861c0 100644
+--- a/app/Livewire/Pages/Profesores/Notas.php
++++ b/app/Livewire/Pages/Profesores/Notas.php
+@@ -2,29 +2,31 @@
+ 
+ namespace App\Livewire\Pages\Profesores;
+ 
+-use Livewire\Component;
+-use App\Models\Nota;
+ use App\Models\Usuario;
++use Livewire\Component;
+ use Yajra\DataTables\Facades\DataTables;
+ 
+ class Notas extends Component
+ {
+     public $grado_id = 7;
++
+     public $grupo_id = 1;
++
+     public $nota;
++
+     public $usuario_id;
+ 
+     public function getStudents()
+     {
+-        return Usuario::with(["grupos", "grados", "notas", "roles"])
+-            ->whereHas("grados", function ($query) {
+-                $query->where("grado_id", $this->grado_id);
++        return Usuario::with(['grupos', 'grados', 'notas', 'roles'])
++            ->whereHas('grados', function ($query) {
++                $query->where('grado_id', $this->grado_id);
+             })
+-            ->whereHas("grupos", function ($query) {
+-                $query->where("grupo_id", $this->grupo_id);
++            ->whereHas('grupos', function ($query) {
++                $query->where('grupo_id', $this->grupo_id);
+             })
+-            ->whereHas("roles", function ($query) {
+-                $query->where("role_id", 2);
++            ->whereHas('roles', function ($query) {
++                $query->where('role_id', 2);
+             })
+             ->get();
+     }
+@@ -32,30 +34,30 @@ public function getStudents()
+     public function table()
+     {
+         $students = $this->getStudents();
++
+         return DataTables::of($students)
+-            ->addColumn("checkbox", function ($student) {
+-                return '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="' .
+-                    $student->id .
++            ->addColumn('checkbox', function ($student) {
++                return '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="'.
++                    $student->id.
+                     '">';
+             })
+-            ->addColumn("actions", function ($student) {
++            ->addColumn('actions', function ($student) {
+                 return '<div class="flex flex-wrap gap-1">
+                             <a class="btn btn-xs btn-primary edit" href="#">Edit</a>
+-                            <button class="btn btn-xs btn-danger delete" data-id="' .
+-                    $student->id .
++                            <button class="btn btn-xs btn-danger delete" data-id="'.
++                    $student->id.
+                     '">Delete</button>
+                         </div>';
+             })
+-            ->addColumn("rates", function ($student) {
++            ->addColumn('rates', function ($student) {
+                 return $student->notas;
+             })
+-            ->rawColumns(["checkbox", "actions"])
++            ->rawColumns(['checkbox', 'actions'])
+             ->make(true);
+     }
+ 
+     public function render()
+     {
+-        echo $this->getStudents();
+-        return view("livewire.pages.profesores.notas");
++        return view('livewire.pages.profesores.notas');
+     }
+ }
+diff --git a/app/Services/CambiarGradoUsuarioService.php b/app/Services/CambiarGradoUsuarioService.php
+index dbaf1c2..0ee7cce 100644
+--- a/app/Services/CambiarGradoUsuarioService.php
++++ b/app/Services/CambiarGradoUsuarioService.php
+@@ -2,18 +2,16 @@
+ 
+ namespace App\Services;
+ 
+-use App\Models\Materia;
+-use App\Models\NotaFinalMateria;
++use App\Http\Controllers\notasActividadesController;
+ use App\Models\Actividad;
++use App\Models\Materia;
+ use App\Models\Nota;
+ use App\Models\NotaFinalCompetencia;
+-use App\Models\UsuarioGrado;
++use App\Models\NotaFinalMateria;
+ use App\Models\NotaRecuperacion;
+-use App\Http\Controllers\notasActividadesController;
++use App\Models\UsuarioGrado;
+ use Illuminate\Support\Facades\DB;
+ 
+-use function Pest\Laravel\json;
+-
+ class CambiarGradoUsuarioService
+ {
+     public function __construct()
+@@ -25,9 +23,8 @@ public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGr
+     {
+         $isTheSameGrade = $gradoActual == $nuevoGrado;
+         $materiasNewGrade = Materia::with([
+-            'competencias' => function ($query) use ($periodo, $usuarioId)
+-            {
+-                $query->with(['notasCompetencia'=> function($query) use ($periodo, $usuarioId){
++            'competencias' => function ($query) use ($usuarioId) {
++                $query->with(['notasCompetencia' => function ($query) use ($usuarioId) {
+                     $query->where('estudiante_id', $usuarioId);
+                 }]);
+             },
+@@ -36,15 +33,14 @@ public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGr
+                 $query->where('periodo_id', $periodo);
+             },
+             'actividades' => function ($query) use ($periodo, $usuarioId) {
+-                $query->with(['notas' => function ($query) use ($periodo, $usuarioId) {
++                $query->with(['notas' => function ($query) use ($usuarioId) {
+                     $query->where('estudiante_id', $usuarioId);
+                 }]);
+                 $query->where('periodo_id', $periodo);
+             }])->where('grado_id', $nuevoGrado)->where('grupo_id', $nuevoCurso)->get();
+         $materiasCurrent = Materia::with([
+-            'competencias' => function ($query) use ($periodo, $usuarioId)
+-            {
+-                $query->with(['notasCompetencia'=> function($query) use ($periodo, $usuarioId){
++            'competencias' => function ($query) use ($usuarioId) {
++                $query->with(['notasCompetencia' => function ($query) use ($usuarioId) {
+                     $query->where('estudiante_id', $usuarioId);
+                 }]);
+             },
+@@ -57,50 +53,40 @@ public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGr
+                 $query->where('periodo_id', $periodo);
+             },
+             'actividades' => function ($query) use ($periodo, $usuarioId) {
+-                $query->with(['notas' => function ($query) use ($periodo, $usuarioId) {
++                $query->with(['notas' => function ($query) use ($usuarioId) {
+                     $query->where('estudiante_id', $usuarioId);
+                 }]);
+                 $query->where('periodo_id', $periodo);
+             }])->where('grado_id', $gradoActual)->where('grupo_id', $cursoActual)->get();
+-        dump($materiasCurrent);
+-        dump($materiasNewGrade);
+ 
+-        if(!$isTheSameGrade){
++        if (! $isTheSameGrade) {
+             return $this->changeGradePromotedUser($usuarioId, $materiasNewGrade, $materiasCurrent, $periodo, $nuevoGrado, $nuevoCurso);
+ 
+         }
+         $materiasAreEqual = $materiasCurrent->pluck('materia_id')->diff($materiasNewGrade->pluck('materia_id'))->isEmpty();
+-        dump($materiasAreEqual);
+ 
+         DB::beginTransaction();
+         try {
+-            foreach($materiasCurrent as $materia){
++            foreach ($materiasCurrent as $materia) {
+                 $materiaNew = $materiasNewGrade->firstWhere('materia_id', $materia->materia_id);
+-                if($materiaNew){
++                if ($materiaNew) {
+                     $competenciasNew = $materiaNew->competencias;
+                     $competenciasCurrent = $materia->competencias;
+                     $competenciasAreEqual = $competenciasCurrent->pluck('id')->diff($competenciasNew->pluck('id'))->isEmpty();
+ 
+-
+-
+-                    if($competenciasAreEqual){
++                    if ($competenciasAreEqual) {
+                         $actividadesNew = $materiasNewGrade->firstWhere('materia_id', $materia->materia_id)->actividades;
+                         $actividadesCurrent = $materia->actividades;
+                         $actividadesAreEqual = $actividadesCurrent->pluck('competencia_id')->diff($actividadesNew->pluck('competencia_id'))->isEmpty();
+ 
+-                        dump($actividadesCurrent);
+-                        dump($actividadesNew);
+-                        dump($materia);
+-                        dump($actividadesAreEqual);
+-
+-                        if($actividadesAreEqual){
++                        if ($actividadesAreEqual) {
+ 
+-                            if($actividadesCurrent->isNotEmpty()){
++                            if ($actividadesCurrent->isNotEmpty()) {
+                                 $notasCurrent = $actividadesCurrent->pluck('notas')->flatten();
+ 
+-                                if($notasCurrent->isNotEmpty()){
++                                if ($notasCurrent->isNotEmpty()) {
+ 
+-                                    $newNotas = $notasCurrent->map(function($nota) use ($actividadesNew, $actividadesCurrent, $materiaNew) {
++                                    $newNotas = $notasCurrent->map(function ($nota) use ($actividadesNew, $actividadesCurrent, $materiaNew) {
+ 
+                                         $currentActivity = $actividadesCurrent->firstWhere('id', $nota->actividad_id);
+                                         $actividadNewId = null;
+@@ -111,10 +97,9 @@ public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGr
+                                             ->where('materia_id', $materiaNew->id)
+                                             ->first();
+ 
+-
+                                         // 2. NUEVO Fallback 3: Mapeo posicional por orden de creación (Tu idea)
+                                         // Se ejecuta solo si todo lo anterior falló
+-                                        if (!$actividadNewId) {
++                                        if (! $actividadNewId) {
+                                             // Obtenemos las actividades de esa competencia específica y las ordenamos por ID
+                                             $oldActsInComp = $actividadesCurrent->where('competencia_id', $currentActivity->competencia_id)->sortBy('id')->values();
+                                             $newActsInComp = $actividadesNew->where('competencia_id', $currentActivity->competencia_id)->sortBy('id')->values();
+@@ -144,31 +129,29 @@ public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGr
+                                             ]);
+ 
+                                             return [
+-                                                "save" => $saveNota,
+-                                                "new" => [
++                                                'save' => $saveNota,
++                                                'new' => [
+                                                     'estudiante_id' => $nota->estudiante_id,
+                                                     'actividad_id' => $actividadNewId->id,
+                                                     'valor' => $nota->valor,
+-                                                ]
++                                                ],
+                                             ];
+                                         }
+                                     });
+ 
+                                     $notaMateriaCurrent = $materia->notasMateria;
+-                                    if (!$notaMateriaCurrent->isEmpty()) {
+-                                        dump($notaMateriaCurrent);
++                                    if (! $notaMateriaCurrent->isEmpty()) {
+                                         $notaMateriaNew = NotaFinalMateria::updateOrCreate([
+                                             'estudiante_id' => $usuarioId,
+                                             'materia_id' => $materiaNew->id,
+                                             'periodo_id' => $periodo,
+                                         ], [
+-                                            'nota_final' => $notaMateriaCurrent->first()->nota_final?? 0,
++                                            'nota_final' => $notaMateriaCurrent->first()->nota_final ?? 0,
+                                         ]);
+                                     }
+ 
+                                     $notasCompetenciasCurrent = $materia->competencias->pluck('notasCompetencia')->flatten();
+-                                    foreach($notasCompetenciasCurrent as $notaCompetencia){
+-                                        dump($notaCompetencia);
++                                    foreach ($notasCompetenciasCurrent as $notaCompetencia) {
+                                         $notaCompetenciaNew = NotaFinalCompetencia::updateOrCreate([
+                                             'estudiante_id' => $usuarioId,
+                                             'materia_id' => $materiaNew->id,
+@@ -179,7 +162,6 @@ public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGr
+                                     }
+ 
+                                     $recuperacionesCurrent = $materia->recuperaciones;
+-                                    dump($recuperacionesCurrent);
+                                     $recuperacionesNew = NotaRecuperacion::updateOrCreate([
+                                         'estudiante_id' => $usuarioId,
+                                         'materia_id' => $materiaNew->id,
+@@ -190,10 +172,10 @@ public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGr
+ 
+                                 }
+                             }
+-                        }else{
+-                            if($actividadesCurrent->count() > $actividadesNew->count()){
++                        } else {
++                            if ($actividadesCurrent->count() > $actividadesNew->count()) {
+                                 $notasCurrent = $actividadesCurrent->pluck('notas')->flatten();
+-                                $actividadesCurrent->each(function($actividad) use ($actividadesNew, $materiaNew, $usuarioId){
++                                $actividadesCurrent->each(function ($actividad) use ($materiaNew, $usuarioId) {
+                                     $newActividad = Actividad::create([
+                                         'nombre' => $actividad->nombre,
+                                         'descripcion' => $actividad->descripcion,
+@@ -204,11 +186,10 @@ public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGr
+                                         'porcentaje' => $actividad->porcentaje,
+                                     ]);
+                                     $nota = $actividad->notas->first();
+-                                    dump($nota);
+                                     Nota::create([
+                                         'estudiante_id' => $usuarioId,
+                                         'actividad_id' => $newActividad->id,
+-                                        'valor' => $nota->valor??0,
++                                        'valor' => $nota->valor ?? 0,
+                                     ]);
+                                 });
+                             }
+@@ -220,39 +201,29 @@ public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGr
+ 
+             $this->changeGrade($usuarioId, $nuevoGrado, $nuevoCurso);
+ 
+-
+             DB::commit();
+-         } catch (\Exception $e) {
++        } catch (\Exception $e) {
+             DB::rollBack();
+             throw $e;
+         }
+     }
+ 
+-
+     public function changeGradeUserAllPeriods($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso, $periodo)
+     {
+         $isTheSameGrade = $gradoActual == $nuevoGrado;
+         $update = $isTheSameGrade;
+-        dump($update);
+         $materiasNewGrade = Materia::where('grado_id', $nuevoGrado)->where('grupo_id', $nuevoCurso)->get();
+ 
+         $materias = Materia::where('grado_id', $gradoActual)->where('grupo_id', $cursoActual)->get();
+ 
+-        dump($materias);
+-        dump($materiasNewGrade);
+-
+-
+         DB::beginTransaction();
+         try {
+             foreach ($materias as $materia) {
+-                dump($materia->materia_id);
+                 $newMateriaId = $materiasNewGrade->where('materia_id', $materia->materia_id)->first()->id ?? null;
+                 if ($newMateriaId === null) {
+                     continue;
+                 }
+ 
+-
+-                dump($newMateriaId, $materia->id);
+                 $notasCompetencias = NotaFinalCompetencia::where('estudiante_id', $usuarioId)
+                     ->join('competencias', 'competencias.id', '=', 'notas_finales_competencias.competencia_id')
+                     ->where('notas_finales_competencias.materia_id', $materia->id)
+@@ -263,7 +234,6 @@ public function changeGradeUserAllPeriods($usuarioId, $gradoActual, $cursoActual
+                     if ($update) {
+                         $query->update(['materia_id' => $newMateriaId]);
+                     } else {
+-                        dump($query->nota_final);
+ 
+                         NotaFinalCompetencia::create([
+                             'estudiante_id' => $usuarioId,
+@@ -275,7 +245,6 @@ public function changeGradeUserAllPeriods($usuarioId, $gradoActual, $cursoActual
+                     }
+                 });
+ 
+-
+                 $notaFinalMateria = NotaFinalMateria::where('estudiante_id', $usuarioId)
+                     ->where('periodo_id', '<', $periodo)
+                     ->where('materia_id', $materia->id)
+@@ -285,7 +254,6 @@ public function changeGradeUserAllPeriods($usuarioId, $gradoActual, $cursoActual
+                     if ($update) {
+                         $query->update(['materia_id' => $newMateriaId]);
+                     } else {
+-                        dump($query->nota_final);
+ 
+                         NotaFinalMateria::create([
+                             'estudiante_id' => $usuarioId,
+@@ -304,7 +272,6 @@ public function changeGradeUserAllPeriods($usuarioId, $gradoActual, $cursoActual
+                     if ($update) {
+                         $query->update(['materia_id' => $newMateriaId]);
+                     } else {
+-                        dump($query->nota_final);
+                         NotaRecuperacion::create([
+                             'estudiante_id' => $usuarioId,
+                             'materia_id' => $newMateriaId,
+@@ -314,8 +281,6 @@ public function changeGradeUserAllPeriods($usuarioId, $gradoActual, $cursoActual
+                     }
+                 });
+ 
+-                dump($notaFinalMateria);
+-
+             }
+             DB::commit();
+ 
+@@ -328,41 +293,33 @@ public function changeGradeUserAllPeriods($usuarioId, $gradoActual, $cursoActual
+     public function changeGradePromotedUser($usuarioId, $materiasNew, $materiasCurrent, $periodo, $nuevoGrado, $nuevoCurso)
+     {
+ 
+-
+-
+-        $materiasNew->each(function($materiaNew) use ($usuarioId, $periodo, $materiasCurrent) {
++        $materiasNew->each(function ($materiaNew) use ($periodo, $materiasCurrent) {
+             $materia = $materiasCurrent->firstWhere('materia_id', $materiaNew->materia_id);
+             if ($materia) {
+                 $competencias = $materia->competencias->where('periodo_id', $periodo)->sortBy('competencia_id')->values()->toArray();
+                 $competenciasNew = $materiaNew->competencias->where('periodo_id', $periodo)->sortBy('competencia_id')->values()->toArray();
+-                dump($competencias);
+-                dump($competenciasNew);
+-                dump(count($competencias), count($competenciasNew));
+                 $sameCompetencias = count($competencias) == count($competenciasNew);
+                 if ($sameCompetencias) {
+                     foreach ($competencias as $index => $cOld) {
+                         $cNew = $competenciasNew[$index];
+-                        dump('COMPETENCIA'.$index, $cOld, $cNew);
+                         $actividades = $materia->actividades->where('competencia_id', $cOld['id']);
+                         $actividadesNew = $materiaNew->actividades->where('competencia_id', $cNew['id']);
+                         $sameActividades = count($actividades) == count($actividadesNew);
+-                        dump(count($actividades), count($actividadesNew), $sameActividades);
+ 
+                         if ($sameActividades) {
+-                            dump('actividades', $actividades->pluck('notas')->values()->flatten()->toArray(), $actividadesNew);
+                             $notas = $actividades->pluck('notas')->values()->flatten()->toArray();
+                             $notasPush = array_map(function ($nota, $index) use ($actividadesNew) {
+                                 $notaObject = [];
+                                 $notaObject['actividad_id'] = $actividadesNew[$index]->id;
+                                 $notaObject['estudiante_id'] = $nota['estudiante_id'];
+                                 $notaObject['valor'] = $nota['valor'];
++
+                                 return $notaObject;
+                             }, $notas, array_keys($notas));
+-                            dump('notasPush', $notasPush);
+-                            if($notas) {
++                            if ($notas) {
+                                 $notasOb = ['notas' => $notasPush];
+                                 $notasOb = new \Illuminate\Http\Request($notasOb);
+-                                $notasController = new notasActividadesController();
++                                $notasController = new notasActividadesController;
+                                 $notasController->saveNotasActividades($notasOb);
+                             }
+                         }
+@@ -383,76 +340,76 @@ private function changeGrade($usuarioId, $nuevoGrado, $nuevoCurso)
+         ]);
+     }
+ 
+-   /* public function cambiarGradoUsuario($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso, $periodo)
+-    {
+-        $isTheSameGrade = $gradoActual == $nuevoGrado;
+-        $materiasNewGrade = Materia::where('grado_id', $nuevoGrado)->where('grupo_id', $nuevoCurso)->get();
+-
+-        $notasMateria = NotaFinalMateria::select('notas_finales_materias.nota_final', 'notas_finales_materias.materia_id', 'materias.materia_id as materia_id_base')
+-        ->where('estudiante_id', $usuarioId)
+-        ->where('periodo_id', $periodo)
+-        ->join('materias', 'materias.id', '=', 'notas_finales_materias.materia_id')
+-        ->get();
+-
+-        if ($isTheSameGrade) {
+-            foreach($notasMateria as $nota){
+-                $newMateria = $materiasNewGrade->firstWhere('materia_id', $nota->materia_id_base);
+-
+-                $actividades = Actividad::where('materia_id', $newMateria->id)->get();
+-                if(!$actividades->isEmpty()){
+-                    $newNotas = [];
+-                    foreach($actividades as $actividad){
+-                        $newNotas[]=[
+-                            'estudiante'=>$usuarioId,
+-                            'actividad_id'=>$actividad->id,
+-                            'valor'=>$nota->nota_final,
+-                            'materiaOld'=>$nota->materia_id,
+-                            'materiaNew'=>$newMateria->id,
+-                            'periodo'=>$periodo,
+-                        ];
+-
+-                        DB::beginTransaction();
+-                        try {
+-                            $this->updateNotas($usuarioId, $actividad->id, $nota->nota_final);
+-                            $this->updateGradoUsuario($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso);
+-                            $this->updateNotasFinalesMateria($usuarioId, $newMateria->id, $nota->nota_final, $periodo);
+-                            DB::commit();
+-                        } catch (\Exception $e) {
+-                            DB::rollBack();
+-                            throw $e;
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-    }
+-
+-    private function updateNotas($usuarioId, $actividadId, $valor)
+-    {
+-        Nota::updateOrCreate([
+-            'estudiante_id' => $usuarioId,
+-            'actividad_id' => $actividadId,
+-        ], [
+-            'valor' => $valor,
+-        ]);
+-    }
+-
+-    private function updateNotasFinalesMateria($usuarioId, $materiaId, $valor, $periodo)
+-    {
+-        NotaFinalMateria::updateOrCreate([
+-            'estudiante_id' => $usuarioId,
+-            'materia_id' => $materiaId,
+-            'periodo_id' => $periodo,
+-        ], [
+-            'nota_final' => $valor,
+-        ]);
+-    }
+-
+-    private function updateGradoUsuario($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso)
+-    {
+-        UsuarioGrado::where('usuario_id', $usuarioId)->update([
+-            'grado_id' => $nuevoGrado,
+-            'grupo_id' => $nuevoCurso,
+-        ]);
+-    }*/
++    /* public function cambiarGradoUsuario($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso, $periodo)
++     {
++         $isTheSameGrade = $gradoActual == $nuevoGrado;
++         $materiasNewGrade = Materia::where('grado_id', $nuevoGrado)->where('grupo_id', $nuevoCurso)->get();
++
++         $notasMateria = NotaFinalMateria::select('notas_finales_materias.nota_final', 'notas_finales_materias.materia_id', 'materias.materia_id as materia_id_base')
++         ->where('estudiante_id', $usuarioId)
++         ->where('periodo_id', $periodo)
++         ->join('materias', 'materias.id', '=', 'notas_finales_materias.materia_id')
++         ->get();
++
++         if ($isTheSameGrade) {
++             foreach($notasMateria as $nota){
++                 $newMateria = $materiasNewGrade->firstWhere('materia_id', $nota->materia_id_base);
++
++                 $actividades = Actividad::where('materia_id', $newMateria->id)->get();
++                 if(!$actividades->isEmpty()){
++                     $newNotas = [];
++                     foreach($actividades as $actividad){
++                         $newNotas[]=[
++                             'estudiante'=>$usuarioId,
++                             'actividad_id'=>$actividad->id,
++                             'valor'=>$nota->nota_final,
++                             'materiaOld'=>$nota->materia_id,
++                             'materiaNew'=>$newMateria->id,
++                             'periodo'=>$periodo,
++                         ];
++
++                         DB::beginTransaction();
++                         try {
++                             $this->updateNotas($usuarioId, $actividad->id, $nota->nota_final);
++                             $this->updateGradoUsuario($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso);
++                             $this->updateNotasFinalesMateria($usuarioId, $newMateria->id, $nota->nota_final, $periodo);
++                             DB::commit();
++                         } catch (\Exception $e) {
++                             DB::rollBack();
++                             throw $e;
++                         }
++                     }
++                 }
++             }
++         }
++     }
++
++     private function updateNotas($usuarioId, $actividadId, $valor)
++     {
++         Nota::updateOrCreate([
++             'estudiante_id' => $usuarioId,
++             'actividad_id' => $actividadId,
++         ], [
++             'valor' => $valor,
++         ]);
++     }
++
++     private function updateNotasFinalesMateria($usuarioId, $materiaId, $valor, $periodo)
++     {
++         NotaFinalMateria::updateOrCreate([
++             'estudiante_id' => $usuarioId,
++             'materia_id' => $materiaId,
++             'periodo_id' => $periodo,
++         ], [
++             'nota_final' => $valor,
++         ]);
++     }
++
++     private function updateGradoUsuario($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso)
++     {
++         UsuarioGrado::where('usuario_id', $usuarioId)->update([
++             'grado_id' => $nuevoGrado,
++             'grupo_id' => $nuevoCurso,
++         ]);
++     }*/
+ }
+diff --git a/app/Services/RolesyPermisosService.php b/app/Services/RolesyPermisosService.php
+index e2ddacb..17a90ad 100644
+--- a/app/Services/RolesyPermisosService.php
++++ b/app/Services/RolesyPermisosService.php
+@@ -2,7 +2,6 @@
+ 
+ namespace App\Services;
+ 
+-use Illuminate\Support\Facades\DB;
+ use Illuminate\Support\Facades\Validator;
+ use Spatie\Permission\Models\Permission;
+ use Spatie\Permission\Models\Role;
+@@ -17,24 +16,25 @@ public function __construct()
+     public function createRoles(array $request)
+     {
+         validator($request, [
+-            "name" => "required|string|unique:roles,name",
+-            "permissions" => "required|array|min:1",
++            'name' => 'required|string|unique:roles,name',
++            'permissions' => 'required|array|min:1',
+         ])->validate();
+ 
+         try {
+             Role::create([
+-                "name" => $request["name"],
+-            ])->syncPermissions($request["permissions"]);
++                'name' => $request['name'],
++            ])->syncPermissions($request['permissions']);
+ 
+             return response()->json([
+-                "success" => true,
+-                "message" => "Role created successfully",
++                'success' => true,
++                'message' => 'Role created successfully',
+             ]);
+         } catch (\Exception $e) {
+-            dump($e->getMessage());
++            report($e);
++
+             return response()->json([
+-                "success" => false,
+-                "message" => "Role not created",
++                'success' => false,
++                'message' => 'Role not created',
+             ]);
+         }
+     }
+@@ -42,20 +42,20 @@ public function createRoles(array $request)
+     public function createPermissions(array $request)
+     {
+         validator($request, [
+-            "name" => "required|string",
++            'name' => 'required|string',
+         ])->validate();
+ 
+-        $guard_name = $request["guard_name"] ?? "web";
+-        $name = $request["name"];
++        $guard_name = $request['guard_name'] ?? 'web';
++        $name = $request['name'];
+ 
+         Permission::create([
+-            "name" => $name,
+-            "guard_name" => $guard_name,
++            'name' => $name,
++            'guard_name' => $guard_name,
+         ]);
+ 
+         return response()->json([
+-            "success" => true,
+-            "message" => "Permission created successfully",
++            'success' => true,
++            'message' => 'Permission created successfully',
+         ]);
+     }
+ 
+@@ -67,14 +67,14 @@ public function updateRole(array $request)
+              'permissions' => 'required|array|min:1',
+          ])->validate();*/
+ 
+-        $role = Role::findByName($request["role"]);
+-        $role->name = $request["name"];
+-        $role->syncPermissions($request["permissions"]);
++        $role = Role::findByName($request['role']);
++        $role->name = $request['name'];
++        $role->syncPermissions($request['permissions']);
+         $role->save();
+ 
+         return response()->json([
+-            "success" => true,
+-            "message" => "Permissions updated successfully",
++            'success' => true,
++            'message' => 'Permissions updated successfully',
+         ]);
+     }
+ 
+@@ -84,8 +84,8 @@ public function deleteRole($id)
+         $role->delete();
+ 
+         return response()->json([
+-            "success" => true,
+-            "message" => "Role deleted successfully",
++            'success' => true,
++            'message' => 'Role deleted successfully',
+         ]);
+     }
+ 
+@@ -95,8 +95,8 @@ public function deletePermission($id)
+         $permission->delete();
+ 
+         return response()->json([
+-            "success" => true,
+-            "message" => "Permission deleted successfully",
++            'success' => true,
++            'message' => 'Permission deleted successfully',
+         ]);
+     }
+ }

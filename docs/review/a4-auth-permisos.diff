@@ -1,0 +1,1746 @@
+diff --git a/app/Http/Controllers/ActividadesController.php b/app/Http/Controllers/ActividadesController.php
+index 97d4be2..41ae864 100644
+--- a/app/Http/Controllers/ActividadesController.php
++++ b/app/Http/Controllers/ActividadesController.php
+@@ -21,7 +21,6 @@ class ActividadesController extends Controller
+     public function __construct()
+     {
+         $this->calcularNotasService = new CalcularNotasService();
+-        $this->getUserData();
+     }
+ 
+     public function getMateria($materia_id)
+@@ -48,6 +47,9 @@ public function getActividades($materia, $periodo, $competencia)
+     public function  getUserData()
+     {
+         $user = Auth::user();
++        if (! $user) {
++            abort(401, 'No autenticado');
++        }
+         $this->user = $user; // Almacenar el objeto usuario para usos potenciales
+         $this->isAdmin = $user->hasRole('Super-Admin');
+         $this->isTeacher = $user->hasRole('profesor');
+@@ -56,6 +58,7 @@ public function  getUserData()
+ 
+     public function data($materia, $periodo, $competencia)
+     {
++        $this->getUserData();
+         if (!$materia || !$periodo || !$competencia) {
+             return response()->json(['error' => 'Los parámetros materia_id, competencia_id y periodo_id son obligatorios'], 400);
+         }
+diff --git a/app/Http/Controllers/CompetenciasController.php b/app/Http/Controllers/CompetenciasController.php
+index 7da1484..349d6a5 100644
+--- a/app/Http/Controllers/CompetenciasController.php
++++ b/app/Http/Controllers/CompetenciasController.php
+@@ -28,6 +28,9 @@ class CompetenciasController extends Controller
+     public function  getUserData()
+     {
+         $user = Auth::user();
++        if (! $user) {
++            abort(401, 'No autenticado');
++        }
+         $this->user = $user; // Almacenar el objeto usuario para usos potenciales
+         $this->isAdmin = $user->hasRole('Super-Admin');
+         $this->isTeacher = $user->hasRole('profesor');
+diff --git a/app/Http/Controllers/DeleteController.php b/app/Http/Controllers/DeleteController.php
+index 12bdf4f..78721c8 100644
+--- a/app/Http/Controllers/DeleteController.php
++++ b/app/Http/Controllers/DeleteController.php
+@@ -3,6 +3,8 @@
+ namespace App\Http\Controllers;
+ 
+ use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Auth;
++use Illuminate\Support\Facades\DB;
+ use Illuminate\Support\Facades\Log;
+ use Illuminate\Database\Eloquent\ModelNotFoundException;
+ use Illuminate\Auth\Access\AuthorizationException;
+@@ -46,6 +48,30 @@ public function delete(Request $request)
+         if (!in_array($functionName, $allowedFunctions, true)) {
+             return response()->json(['error' => 'Función no autorizada'], 403);
+         }
++
++        $user = Auth::user();
++        if (! $user) {
++            return response()->json(['error' => 'No autenticado'], 401);
++        }
++
++        $controllerPermissions = [
++            'Materias' => 'administrar materias',
++            'Grados' => 'administrar grados',
++            'Usuarios' => 'administrar usuarios',
++            'Competencias' => 'administrar competencias',
++            'CompetenciasService' => 'administrar competencias',
++            'Actividades' => 'administrar actividades',
++            'RolesyPermisos' => $functionName === 'deletePermission' ? 'administrar permisos' : 'administrar roles',
++        ];
++
++        $requiredPermission = $controllerPermissions[$controllerName] ?? null;
++        if (! $requiredPermission || ! $user->can($requiredPermission)) {
++            return response()->json(['error' => 'No autorizado para eliminar este recurso'], 403);
++        }
++
++        if (! $this->authorizeOwnership($controllerName, [(int) $id], $user)) {
++            return response()->json(['error' => 'No autorizado para eliminar este recurso'], 403);
++        }
+         
+         if($isService){
+             $controllerClass = 'App\\Services\\' . $controllerName . 'Service';
+@@ -96,6 +122,29 @@ public function bulkDelete(Request $request){
+         if (!in_array($modelName, $allowedModels)) {
+             return response()->json(['error' => 'Modelo no autorizado'], 403);
+         }
++
++        $user = Auth::user();
++        if (! $user) {
++            return response()->json(['error' => 'No autenticado'], 401);
++        }
++
++        $modelPermissions = [
++            'Materia' => 'administrar materias',
++            'Usuario' => 'administrar usuarios',
++            'Competencia' => 'administrar competencias',
++            'CompetenciaService' => 'administrar competencias',
++            'Grado' => 'administrar grados',
++            'Actividad' => 'administrar actividades',
++        ];
++
++        $requiredPermission = $modelPermissions[$modelName] ?? null;
++        if (! $requiredPermission || ! $user->can($requiredPermission)) {
++            return response()->json(['error' => 'No autorizado para eliminar estos recursos'], 403);
++        }
++
++        if (! $this->authorizeOwnership($modelName, array_map('intval', $ids), $user)) {
++            return response()->json(['error' => 'No autorizado para eliminar estos recursos'], 403);
++        }
+         
+         try {
+             $modelClass = 'App\\Models\\' . $modelName;
+@@ -120,4 +169,33 @@ public function bulkDelete(Request $request){
+             return response()->json(['error' => 'Ha ocurrido un error al eliminar los elementos'], 500);
+         }
+     }
++
++    private function authorizeOwnership(string $resource, array $ids, $user): bool
++    {
++        if ($user->hasRole(['Super-Admin', 'administrador'])) {
++            return true;
++        }
++
++        $ids = array_values(array_unique(array_filter($ids, fn ($id) => $id > 0)));
++        if (empty($ids)) {
++            return true;
++        }
++
++        return match ($resource) {
++            'Materias', 'Materia' => ! DB::table('materias')
++                ->whereIn('id', $ids)
++                ->where('profesor_id', '!=', $user->id)
++                ->exists(),
++            'Actividades', 'Actividad' => ! DB::table('actividades')
++                ->join('materias', 'actividades.materia_id', '=', 'materias.id')
++                ->whereIn('actividades.id', $ids)
++                ->where('materias.profesor_id', '!=', $user->id)
++                ->exists(),
++            'Competencias', 'Competencia', 'CompetenciasService', 'CompetenciaService' => ! DB::table('competencias')
++                ->whereIn('id', $ids)
++                ->where('profesor_id', '!=', $user->id)
++                ->exists(),
++            default => true,
++        };
++    }
+ }
+diff --git a/app/Http/Controllers/MateriasController.php b/app/Http/Controllers/MateriasController.php
+index f44c0da..80ac54f 100644
+--- a/app/Http/Controllers/MateriasController.php
++++ b/app/Http/Controllers/MateriasController.php
+@@ -28,13 +28,14 @@ class MateriasController extends Controller
+ 
+     public function __construct()
+     {
+-        $this->mostrarNotasService = new MostrarNotasService();
+-        $this->getUserData();
+     }
+ 
+     public function getUserData()
+     {
+         $user = Auth::user();
++        if (! $user) {
++            abort(401, 'No autenticado');
++        }
+         $this->user = $user; // Almacenar el objeto usuario para usos potenciales
+         $this->isAdmin = $user->hasRole('Super-Admin');
+         $this->isTeacher = $user->hasRole('profesor');
+@@ -84,6 +85,7 @@ public function loadData()
+ 
+     public function data()
+     {
++        $this->mostrarNotasService ??= new MostrarNotasService();
+         $query = $this->loadData();
+ 
+         return datatables()->eloquent($query)
+@@ -121,6 +123,7 @@ public function getPeriodo(){
+     }
+ 
+     public function render(){
++        $this->getUserData();
+         $periodo = $this->getPeriodo();
+         return view('dashboard', [
+             'periodo' => $periodo,
+diff --git a/app/Http/Controllers/Matriculas/MostrarContratosController.php b/app/Http/Controllers/Matriculas/MostrarContratosController.php
+index 5148772..52efc0f 100644
+--- a/app/Http/Controllers/Matriculas/MostrarContratosController.php
++++ b/app/Http/Controllers/Matriculas/MostrarContratosController.php
+@@ -79,11 +79,16 @@ public function mostrar($tipo, $estudianteId)
+         ]);
+     }
+ 
+-    private function validatePermission($estudianteId){
++    private function validatePermission($estudianteId)
++    {
+         $usuarioActual = Auth::user();
+-        if(!$usuarioActual->hasRole(['administrador', 'profesor', 'Super-Admin']) && $usuarioActual->id != $estudianteId){
+-            abort(404, "Archivo no encontrado");
++        if (! $usuarioActual) {
++            abort(401, 'No autenticado');
++        }
++        if (! $usuarioActual->hasRole(['administrador', 'profesor', 'Super-Admin']) && (int) $usuarioActual->id !== (int) $estudianteId) {
++            abort(404, 'Archivo no encontrado');
+         }
++
+         return true;
+     }
+     
+diff --git a/app/Http/Controllers/Notas/ComentariosController.php b/app/Http/Controllers/Notas/ComentariosController.php
+index 6a21f4e..1adc84d 100644
+--- a/app/Http/Controllers/Notas/ComentariosController.php
++++ b/app/Http/Controllers/Notas/ComentariosController.php
+@@ -5,12 +5,18 @@
+ use App\Http\Controllers\Controller;
+ use Illuminate\Http\Request;
+ use App\Models\ComentarioEstudiantePeriodo;
++use Illuminate\Support\Facades\Auth;
++use Illuminate\Support\Facades\DB;
+ use Illuminate\Support\Facades\Validator;
+ 
+ class ComentariosController extends Controller
+ {
+     public function saveComentarios(Request $request)
+     {
++        $user = Auth::user();
++        if (! $user) {
++            abort(401, 'No autenticado');
++        }
+ 
+         $validator = Validator::make($request->all(), [
+             "comentarios" => "required|array",
+@@ -27,6 +33,28 @@ public function saveComentarios(Request $request)
+             ]);
+         }
+ 
++        if (! $user->hasRole(['Super-Admin', 'administrador'])) {
++            $estudianteIds = collect($request->comentarios)
++                ->pluck('estudiante_id')
++                ->map(fn ($id) => (int) $id)
++                ->unique()
++                ->values();
++
++            $autorizadosCount = DB::table('usuario_grado')
++                ->join('materias', function ($join) use ($user) {
++                    $join->on('materias.grado_id', '=', 'usuario_grado.grado_id')
++                        ->on('materias.grupo_id', '=', 'usuario_grado.grupo_id')
++                        ->where('materias.profesor_id', '=', $user->id);
++                })
++                ->whereIn('usuario_grado.usuario_id', $estudianteIds)
++                ->distinct()
++                ->count('usuario_grado.usuario_id');
++
++            if ($autorizadosCount !== $estudianteIds->count()) {
++                abort(403, 'No autorizado para comentar sobre este estudiante');
++            }
++        }
++
+         foreach($request->comentarios as $comentario){
+             $comentario = ComentarioEstudiantePeriodo::updateOrCreate(
+                 [
+diff --git a/app/Http/Controllers/NotasController.php b/app/Http/Controllers/NotasController.php
+index 221a8eb..effc343 100644
+--- a/app/Http/Controllers/NotasController.php
++++ b/app/Http/Controllers/NotasController.php
+@@ -4,6 +4,7 @@
+ 
+ use Illuminate\Http\Request;
+ use App\Models\Usuario;
++use Illuminate\Support\Facades\Auth;
+ use Illuminate\Support\Facades\DB;
+ use Illuminate\Foundation\Validation\ValidatesRequests;
+ use Illuminate\Support\Facades\Validator;
+@@ -27,6 +28,7 @@ public function getDataWithActivities($actividad_id)
+                 "actividades.descripcion",
+                 "materias.grado_id",
+                 "materias.grupo_id",
++                "materias.profesor_id",
+             )
+             ->where("actividades.id", $actividad_id)
+             ->first();
+@@ -34,9 +36,28 @@ public function getDataWithActivities($actividad_id)
+         return $data;
+     }
+ 
++    private function authorizeActividad($actividad_id)
++    {
++        $user = Auth::user();
++        if (! $user) {
++            abort(401, 'No autenticado');
++        }
++
++        $data = $this->getDataWithActivities($actividad_id);
++        if (! $data) {
++            abort(404, 'Actividad no encontrada');
++        }
++
++        if (! $user->hasRole(['Super-Admin', 'administrador']) && (int) $data->profesor_id !== (int) $user->id) {
++            abort(403, 'No autorizado para acceder a esta actividad');
++        }
++
++        return $data;
++    }
++
+     public function getStudents(Request $request)
+     {
+-        $data = $this->getDataWithActivities($request->actividad_id);
++        $data = $this->authorizeActividad($request->actividad_id);
+         $this->grupo_id = $data->grupo_id;
+         $this->grado_id = $data->grado_id;
+         $this->actividad_id = $data->actividad_id;
+@@ -92,18 +113,20 @@ public function table(Request $request)
+ 
+     public function save(Request $request)
+     {
+-        try {
+-            if (!$request->has("notas") || !$request->has("actividad_id")) {
+-                return response()->json(
+-                    [
+-                        "success" => false,
+-                        "message" => "No se proporcionaron datos de notas",
+-                        "error_type" => "validation",
+-                    ],
+-                    400,
+-                );
+-            }
++        if (!$request->has("notas") || !$request->has("actividad_id")) {
++            return response()->json(
++                [
++                    "success" => false,
++                    "message" => "No se proporcionaron datos de notas",
++                    "error_type" => "validation",
++                ],
++                400,
++            );
++        }
++
++        $this->authorizeActividad($request->actividad_id);
+ 
++        try {
+             $this->actividad_id = $request->actividad_id;
+             $notasData = $request->notas;
+ 
+@@ -189,6 +212,8 @@ public function save(Request $request)
+ 
+     public function render($actividad_id)
+     {
++        $this->authorizeActividad($actividad_id);
++
+         return view("notas", ["actividad_id" => $actividad_id]);
+     }
+ }
+diff --git a/app/Http/Controllers/UsuariosController.php b/app/Http/Controllers/UsuariosController.php
+index 5e8a8e9..bf723c0 100644
+--- a/app/Http/Controllers/UsuariosController.php
++++ b/app/Http/Controllers/UsuariosController.php
+@@ -28,7 +28,6 @@ class UsuariosController extends Controller
+ 
+     public function __construct()
+     {
+-        $this->user = auth()->user();
+     }
+ 
+     public function getUserData()
+@@ -65,6 +64,12 @@ public function getUserData()
+ 
+     public function userData(Request $request)
+     {
++        $user = auth()->user();
++        if (! $user) {
++            abort(401, 'No autenticado');
++        }
++        $this->user = $user;
++
+         $usuarios = $this->getUserData();
+         if ($request->grado) {
+             $usuarios = $usuarios->where("grados.id", $request->grado);
+@@ -75,12 +80,16 @@ public function userData(Request $request)
+         if ($request->role) {
+             $usuarios = $usuarios->where("roles.id", $request->role);
+         }
++        if ($this->user->hasRole('profesor') && ! $this->user->hasRole(['Super-Admin', 'administrador'])) {
++            $usuarios = $usuarios->where("roles.id", 2);
++        }
+         if ($request->action == 'export') {
++            if (! $this->user->can('administrar usuarios')) {
++                abort(403, 'No autorizado para exportar usuarios');
++            }
++
+             return $this->exportUsers($usuarios);
+         }
+-        if($this->user->hasRole('profesor')) {
+-            $usuarios = $usuarios->where("roles.id", 2);
+-        }
+         $datatables = new DataTables();
+         return $datatables
+             ->eloquent($usuarios)
+diff --git a/app/Http/Controllers/administrador/informesController.php b/app/Http/Controllers/administrador/informesController.php
+index 3b0fd60..1033bf7 100644
+--- a/app/Http/Controllers/administrador/informesController.php
++++ b/app/Http/Controllers/administrador/informesController.php
+@@ -11,6 +11,7 @@
+ use App\Models\NotaRecuperacion;
+ use App\Models\Periodo;
+ use App\Models\Usuario;
++use Illuminate\Support\Facades\Auth;
+ use Illuminate\Support\Facades\DB;
+ use App\Services\getUserDataService;
+ use App\Exports\FacturacionExport;
+@@ -80,9 +81,18 @@ public function generarInforme($grado = null, $grupo = null, $materia = null, $p
+             ->get();
+ 
+         // 3. Obtener TODAS las materias que coincidan con el filtro
++        $user = Auth::user();
++        if (! $user && ! app()->runningInConsole()) {
++            abort(401, 'No autenticado');
++        }
++        $restrictToTeacher = $user && ! $user->hasRole(['Super-Admin', 'administrador']) && ! $user->can('administracion general');
++
+         $materiasColeccion = Materia::select('materias.id', 'base_materia.nombre_materia', 'materias.grado_id', 'materias.grupo_id')
+             ->join('base_materia', 'base_materia.id', '=', 'materias.materia_id')
+-            ->where(function ($query) {
++            ->where(function ($query) use ($restrictToTeacher, $user) {
++                if ($restrictToTeacher) {
++                    $query->where('materias.profesor_id', $user->id);
++                }
+                 if ($this->grado) {
+                     $query->where('materias.grado_id', $this->grado);
+                 }
+diff --git a/app/Http/Controllers/notasActividadesController.php b/app/Http/Controllers/notasActividadesController.php
+index 970743d..3355e42 100644
+--- a/app/Http/Controllers/notasActividadesController.php
++++ b/app/Http/Controllers/notasActividadesController.php
+@@ -6,6 +6,7 @@
+ use App\Models\Actividad;
+ use App\Models\Usuario;
+ use App\Models\Nota;
++use Illuminate\Support\Facades\Auth;
+ use Illuminate\Support\Facades\Validator;
+ use Illuminate\Support\Facades\DB;
+ use App\Models\Materia;
+@@ -116,6 +117,11 @@ public function getActividades()
+ 
+     public function saveNotasActividades(Request $request)
+     {
++        $user = Auth::user();
++        if (! $user) {
++            abort(401, 'No autenticado');
++        }
++
+         $validator = Validator::make($request->all(), [
+             "notas" => "required|array",
+             "notas.*.estudiante_id" => "required|integer",
+@@ -138,6 +144,29 @@ public function saveNotasActividades(Request $request)
+             );
+         }
+ 
++        $actividadIds = collect($request->notas)
++            ->pluck('actividad_id')
++            ->map(fn ($id) => (int) $id)
++            ->unique()
++            ->values();
++
++        $actividades = DB::table('actividades')
++            ->join('materias', 'actividades.materia_id', '=', 'materias.id')
++            ->whereIn('actividades.id', $actividadIds)
++            ->select('actividades.id', 'materias.profesor_id')
++            ->get();
++
++        if ($actividades->count() !== $actividadIds->count()) {
++            abort(404, 'Actividad no encontrada');
++        }
++
++        if (! $user->hasRole(['Super-Admin', 'administrador'])) {
++            $tieneAjena = $actividades->contains(fn ($actividad) => (int) $actividad->profesor_id !== (int) $user->id);
++            if ($tieneAjena) {
++                abort(403, 'No autorizado para modificar notas de estas actividades');
++            }
++        }
++
+         DB::beginTransaction();
+ 
+         try {
+@@ -184,6 +213,19 @@ public function saveNotasActividades(Request $request)
+ 
+     public function render($materia_id, $competencia_id)
+     {
++        $user = Auth::user();
++        if (! $user) {
++            abort(401, 'No autenticado');
++        }
++
++        $materia = Materia::find($materia_id);
++        if (! $materia) {
++            abort(404, 'Materia no encontrada');
++        }
++        if (! $user->hasRole(['Super-Admin', 'administrador']) && (int) $materia->profesor_id !== (int) $user->id) {
++            abort(403, 'No autorizado para ver notas de esta materia');
++        }
++
+         $this->materia_id = $materia_id;
+         $this->competencia_id = $competencia_id;
+         $this->getMateria();
+diff --git a/app/Http/Controllers/profesores/NotasEstudiantes.php b/app/Http/Controllers/profesores/NotasEstudiantes.php
+index f491a5d..0fadc1e 100644
+--- a/app/Http/Controllers/profesores/NotasEstudiantes.php
++++ b/app/Http/Controllers/profesores/NotasEstudiantes.php
+@@ -7,6 +7,7 @@
+ use App\Services\MostrarNotasService;
+ use App\Models\Materia;
+ use App\Models\UsuarioGrado;
++use Illuminate\Support\Facades\Auth;
+ use Illuminate\Support\Facades\Blade;
+ use App\View\Components\progressBar;
+ 
+@@ -29,9 +30,9 @@ public function dataOfMateria($materia)
+         $materia = Materia::where('id', $materia)->first();
+         return $materia;
+     }
+-    public function getEstudiantes($materiaId)
++    public function getEstudiantes($materiaId, $materia = null)
+     {
+-        $materia = $this->dataOfMateria($materiaId);
++        $materia = $materia ?? $this->dataOfMateria($materiaId);
+         
+         $estudiantes = UsuarioGrado::where('grado_id', $materia->grado_id)
+         ->where('grupo_id', $materia->grupo_id)
+@@ -42,7 +43,20 @@ public function getEstudiantes($materiaId)
+     }
+     public function dataOfEstudiante(Request $request)
+     {
+-        $estudiante = $this->getEstudiantes($request->materia);
++        $user = Auth::user();
++        if (! $user) {
++            abort(401, 'No autenticado');
++        }
++
++        $materia = $this->dataOfMateria($request->materia);
++        if (! $materia) {
++            abort(404, 'Materia no encontrada');
++        }
++        if (! $user->hasRole(['Super-Admin', 'administrador']) && (int) $materia->profesor_id !== (int) $user->id) {
++            abort(403, 'No autorizado para ver notas de esta materia');
++        }
++
++        $estudiante = $this->getEstudiantes($request->materia, $materia);
+         $this->periodo = $request->periodo;
+         $this->materia = $request->materia;
+         return datatables()->of($estudiante)
+diff --git a/resources/views/usuarios.blade.php b/resources/views/usuarios.blade.php
+index addfe93..08aa638 100644
+--- a/resources/views/usuarios.blade.php
++++ b/resources/views/usuarios.blade.php
+@@ -7,7 +7,9 @@
+             <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+             <link  href="//cdn.datatables.net/2.2.2/css/dataTables.dataTables.min.css" rel="stylesheet">
+ 
++           @can('administrar usuarios')
+            <x-botones-header :createRoute="'create-user'"/>
++           @endcan
+ 
+         </div>
+ 
+@@ -51,9 +53,11 @@
+                 </div>
+                 </div>
+                 <div class="w-full sm:w-auto flex gap-2">
++                    @can('administrar usuarios')
+                     <button type="button" id="exportar" class="flex-1 sm:flex-none bg-blue-500 hover:bg-blue-600 text-white font-semibold py-2 px-4 rounded-md transition duration-200">
+                         Exportar a Excel
+                     </button>
++                    @endcan
+                     <button type="button" id="buscar" class="flex-1 sm:flex-none bg-green-500 hover:bg-green-600 text-white font-semibold py-2 px-4 rounded-md transition duration-200">
+                         Buscar
+                     </button>
+diff --git a/routes/web.php b/routes/web.php
+index 3f0f23d..a87ef2f 100644
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -45,7 +45,7 @@
+     App\Http\Controllers\UsuariosController::class,
+     "render",
+ ])
+-    ->middleware(["auth", "permission:administrar usuarios", "permission:ver usuarios"])
++    ->middleware(["auth", "permission:administrar usuarios|ver usuarios"])
+     ->name("usuarios");
+ 
+ Route::get("competencias", [
+@@ -98,7 +98,7 @@
+     App\Http\Controllers\UsuariosController::class,
+     "userData",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar usuarios|ver usuarios"])
+     ->name("user.data");
+ 
+ #materias
+@@ -106,7 +106,7 @@
+     App\Http\Controllers\MateriasController::class,
+     "data",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "paymentStatus", "permission:administrar materias|ver materias|ver notas"])
+     ->name("materias.data");
+ 
+ #competencias
+@@ -114,7 +114,7 @@
+     App\Http\Controllers\CompetenciasController::class,
+     "data",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "verified", "permission:administrar competencias"])
+     ->name("competencias.data");
+ 
+ #competencias de materia
+@@ -130,7 +130,7 @@
+     App\Http\Controllers\profesores\NotasEstudiantes::class,
+     "dataOfEstudiante",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar notas"])
+     ->name("notas-estudiantes");
+ 
+ #notas completas por materia y periodo para profesores
+@@ -138,12 +138,24 @@
+     $materia_id,
+     $periodo_id,
+ ) {
++    $usuario = request()->user();
++    if (!$usuario) {
++        abort(401, "No autenticado");
++    }
++    $materia = App\Models\Materia::find($materia_id);
++    if (!$materia) {
++        abort(404, "Materia no encontrada");
++    }
++    if (!$usuario->hasRole(["Super-Admin", "administrador"]) && (int) $materia->profesor_id !== (int) $usuario->id) {
++        abort(403, "No autorizado para acceder a las calificaciones de esta materia");
++    }
++
+     return view("pages.profesores.administrar-notas", [
+         "materiaId" => $materia_id,
+         "periodoId" => $periodo_id,
+     ]);
+ })
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar notas"])
+     ->name("calificaciones");
+ 
+ #actividades
+@@ -151,14 +163,14 @@
+     App\Http\Controllers\ActividadesController::class,
+     "data",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar actividades|ver materias|ver notas"])
+     ->name("actividades.data");
+ #notas
+ Route::get("notas/{actividad_id}", [
+     App\Http\Controllers\NotasController::class,
+     "render",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar notas"])
+     ->name("notas.data");
+ 
+ #notas actividades
+@@ -166,7 +178,7 @@
+     App\Http\Controllers\notasActividadesController::class,
+     "render",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar notas"])
+     ->name("notas-actividades");
+ 
+ #periodos
+@@ -174,7 +186,7 @@
+     App\Http\Controllers\PeriodosController::class,
+     "getPeriodos",
+ ])
+-    ->middleware(["auth", "permission:administrar usuarios"])
++    ->middleware(["auth", "permission:administrar periodos"])
+     ->name("periodos.data");
+ 
+ #guardar notas
+@@ -202,7 +214,7 @@
+         "formTitle" => "Editar usuarios",
+         "params" => ["usuarioId" => $userId],
+     ]);
+-});
++})->middleware(["auth", "permission:administrar usuarios"]);
+ 
+ #edit competencias
+ Route::get("tablaCompetenciasEdit/{id}", [
+@@ -296,18 +308,20 @@
+     App\Http\Controllers\DeleteController::class,
+     "delete",
+ ])
+-    ->middleware(["auth", "permission:administrar materias"])
++    ->middleware(["auth", "permission:administrar materias|administrar usuarios|administrar competencias|administrar actividades|administrar grados|administrar roles|administrar permisos"])
+     ->name("generic-delete");
+ 
+ Route::post("bulk-delete", [
+     App\Http\Controllers\DeleteController::class,
+     "bulkDelete",
+ ])
+-    ->middleware(["auth", "permission:administrar materias"])
++    ->middleware(["auth", "permission:administrar materias|administrar usuarios|administrar competencias|administrar actividades|administrar grados"])
+     ->name("bulk-delete");
+ 
+ #rutas Prueba
+-Route::view("prueba", "pruebas")->name("prueba");
++Route::view("prueba", "pruebas")
++    ->middleware(["auth", "role:Super-Admin"])
++    ->name("prueba");
+ 
+ # Dashboard Administrador
+ Route::view("dashboard-administrador", "pages.administrador.dashboard")
+@@ -319,14 +333,14 @@
+     App\Http\Controllers\administrador\RolesyPermisosController::class,
+     "rolesTable",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar roles"])
+     ->name("gestion-roles.data");
+ 
+ Route::get("gestion-permisos/data", [
+     App\Http\Controllers\administrador\RolesyPermisosController::class,
+     "permissionTable",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar roles|administrar permisos"])
+     ->name("gestion-permisos.data");
+ 
+ Route::view("gestion-roles", "pages.administrador.gestion-roles")
+@@ -334,7 +348,7 @@
+     ->name("gestion-roles");
+ 
+ Route::view("gestion-permisos", "pages.administrador.gestion-permisos")
+-    ->middleware(["auth", "permission:administrar roles"])
++    ->middleware(["auth", "permission:administrar roles|administrar permisos"])
+     ->name("gestion-permisos");
+ 
+ Route::get("create-role/{role?}", function ($role = null) {
+@@ -357,7 +371,7 @@
+     App\Http\Controllers\administrador\GestionPagosController::class,
+     "data",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar pagos"])
+     ->name("gestion-pagos.data");
+ 
+ Route::get("gestion-pagos/change-state/{id}/{tipo}", [
+@@ -375,14 +389,14 @@
+     App\Http\Controllers\ActividadesController::class,
+     "data",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar actividades|ver materias|ver notas"])
+     ->name("tabla-prueba");
+ 
+ Route::get("tabla-notas", [
+     App\Http\Controllers\NotasController::class,
+     "table",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar notas"])
+     ->name("tabla-notas");
+ 
+ # rutas para importacion de usuarios
+@@ -435,7 +449,7 @@
+         "generarInforme",
+     ],
+ )
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar materias|administracion general"])
+     ->name("informes.generarInforme");
+ 
+ Route::get(
+@@ -445,31 +459,32 @@
+         "exportarInforme",
+     ],
+ )
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar materias|administracion general"])
+     ->name("informes.exportar");
+ 
+ Route::get("informes/facturacion-electronica/export", [
+     App\Http\Controllers\administrador\informesController::class,
+     "exportarFacturacion",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar facturacion"])
+     ->name("informes.facturacion-electronica.export");
+ 
+ Route::get("informes/facturacion-electronica", [
+     App\Http\Controllers\administrador\informesController::class,
+     "informeFacturacionElectronica",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar facturacion"])
+     ->name("informes.facturacion-electronica");
+ 
+-Route::view("informes/facturacion-electronica/data", [
++Route::view(
++    "informes/facturacion-electronica/data",
+     "pages.administrador.informe-facturacion-electronica",
+-])
+-    ->middleware(["auth"])
++)
++    ->middleware(["auth", "permission:administrar facturacion"])
+     ->name("informes.facturacion-electronica.data");
+ 
+ Route::view("informes", "pages.administrador.informe")
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administrar materias|administracion general"])
+     ->name("informes");
+ 
+ Route::view(
+@@ -481,10 +496,11 @@
+ 
+ Route::get("matricula/{estudianteId?}", function ($estudianteId = null) {
+     $usuario = request()->user();
+-    if ($usuario->hasRole("estudiante")) {
++    if (!$usuario) {
++        abort(401, "No autenticado");
++    }
++    if (!$usuario->hasRole(["administrador", "Super-Admin"])) {
+         $estudianteId = $usuario->id;
+-    } else {
+-        $estudianteId = $estudianteId;
+     }
+ 
+     return view("pages.estudiantes.matriculas", compact("estudianteId"));
+@@ -503,12 +519,15 @@
+     App\Http\Controllers\administrador\certificadosController::class,
+     "render",
+ ])
+-    ->middleware(["auth"])
++    ->middleware(["auth", "permission:administracion general"])
+     ->name("certificados");
+ 
+ Route::get("/documentos/ver/{tipo}/{estudianteId}", [
+     App\Http\Controllers\Matriculas\MostrarContratosController::class,
+     "mostrar",
+-])->name("documentos.ver");
++])
++    ->middleware(["auth"])
++    ->whereNumber("estudianteId")
++    ->name("documentos.ver");
+ 
+ require __DIR__ . "/auth.php";
+diff --git a/tests/Feature/AuthPermisosRoutesTest.php b/tests/Feature/AuthPermisosRoutesTest.php
+new file mode 100644
+index 0000000..2abf310
+--- /dev/null
++++ b/tests/Feature/AuthPermisosRoutesTest.php
+@@ -0,0 +1,884 @@
++<?php
++
++namespace Tests\Feature;
++
++use App\Http\Controllers\ActividadesController;
++use App\Http\Controllers\CompetenciasController;
++use App\Http\Controllers\MateriasController;
++use App\Http\Controllers\Matriculas\MostrarContratosController;
++use App\Http\Controllers\Notas\ComentariosController;
++use App\Http\Controllers\UsuariosController;
++use App\Http\Middleware\SetDatabaseConnection;
++use App\Models\Usuario;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Http\Request;
++use Illuminate\Support\Facades\Auth;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Schema;
++use Spatie\Permission\Models\Permission;
++use Spatie\Permission\Models\Role;
++use Spatie\Permission\PermissionRegistrar;
++use Symfony\Component\HttpKernel\Exception\HttpException;
++use Tests\TestCase;
++
++class AuthPermisosRoutesTest extends TestCase
++{
++    private Usuario $estudiante;
++
++    private Usuario $otroEstudiante;
++
++    private Usuario $padre;
++
++    private Usuario $finanzas;
++
++    private Usuario $profesorTitular;
++
++    private Usuario $profesorAjeno;
++
++    private Usuario $adminGeneral;
++
++    private Usuario $superAdmin;
++
++    private int $materiaId;
++
++    private int $actividadId;
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++
++        config()->set('cache.default', 'array');
++        config()->set('session.driver', 'array');
++        config()->set('database.default', 'sqlite');
++        config()->set('database.connections.sqlite.database', ':memory:');
++        DB::purge('sqlite');
++        DB::reconnect('sqlite');
++
++        $this->withoutMiddleware(SetDatabaseConnection::class);
++
++        $this->createTestSchema();
++        $this->app->make(PermissionRegistrar::class)->forgetCachedPermissions();
++
++        foreach ([
++            'ver materias',
++            'ver notas',
++            'administrar usuarios',
++            'ver usuarios',
++            'administrar roles',
++            'administrar permisos',
++            'administrar grados',
++            'administrar grupos',
++            'administrar actividades',
++            'administrar notas',
++            'administrar estudiantes',
++            'administrar competencias',
++            'administrar materias',
++            'administrar periodos',
++            'administrar pagos',
++            'administrar facturacion',
++            'administracion general',
++        ] as $permissionName) {
++            Permission::firstOrCreate([
++                'name' => $permissionName,
++                'guard_name' => 'web',
++            ]);
++        }
++
++        $this->estudiante = $this->createUsuarioWithRole(100001, 'estudiante', ['ver materias', 'ver notas']);
++        $this->otroEstudiante = $this->createUsuarioWithRole(100002, 'estudiante', ['ver materias', 'ver notas']);
++        $this->padre = $this->createUsuarioWithRole(100003, 'padre', ['administrar estudiantes']);
++        $this->finanzas = $this->createUsuarioWithRole(100004, 'finanzas', ['administrar usuarios', 'administrar pagos', 'administrar facturacion']);
++        $this->profesorTitular = $this->createUsuarioWithRole(100005, 'profesor', [
++            'administrar materias',
++            'administrar competencias',
++            'administrar actividades',
++            'administrar notas',
++            'ver usuarios',
++        ]);
++        $this->profesorAjeno = $this->createUsuarioWithRole(100006, 'profesor', [
++            'administrar materias',
++            'administrar competencias',
++            'administrar actividades',
++            'administrar notas',
++            'ver usuarios',
++        ]);
++        $this->adminGeneral = $this->createUsuarioWithRole(100007, 'administrador', ['administracion general']);
++        $this->superAdmin = $this->createUsuarioWithRole(100008, 'Super-Admin', []);
++
++        DB::table('grados')->insert(['id' => 1, 'grado' => 'Primero']);
++        DB::table('grupos')->insert(['id' => 1, 'grupo' => 'A']);
++        DB::table('base_materia')->insert(['id' => 1, 'nombre_materia' => 'MATH']);
++        DB::table('usuario_grado')->insert([
++            'usuario_id' => $this->estudiante->id,
++            'grado_id' => 1,
++            'grupo_id' => 1,
++        ]);
++
++        $this->materiaId = DB::table('materias')->insertGetId([
++            'materia_id' => 1,
++            'profesor_id' => $this->profesorTitular->id,
++            'grado_id' => 1,
++            'grupo_id' => 1,
++            'intensidad_horaria' => 4,
++        ]);
++
++        DB::table('periodos')->insert([
++            'id' => 1,
++            'periodo' => 1,
++            'fecha_inicio' => now()->subDays(10)->toDateString(),
++            'fecha_fin' => now()->addDays(10)->toDateString(),
++        ]);
++
++        DB::table('competencias')->insert([
++            'id' => 1,
++            'nombre' => 'Comp 1',
++            'descripcion' => 'Desc',
++            'periodo_id' => 1,
++            'profesor_id' => $this->profesorTitular->id,
++            'porcentaje' => 100,
++        ]);
++
++        DB::table('tipo_notas')->insert([
++            'id' => 1,
++            'tipo' => 'Taller',
++            'porcentaje' => 100,
++        ]);
++
++        $this->actividadId = DB::table('actividades')->insertGetId([
++            'nombre' => 'Act 1',
++            'descripcion' => 'Desc act',
++            'materia_id' => $this->materiaId,
++            'competencia_id' => 1,
++            'periodo_id' => 1,
++            'tipo_nota' => 1,
++            'tipo_nota_id' => 1,
++            'porcentaje' => 100,
++        ]);
++    }
++
++    public function test_guest_is_redirected_to_login_on_all_protected_routes(): void
++    {
++        $routes = [
++            '/edit-user/1',
++            "/documentos/ver/contrato/{$this->estudiante->id}",
++            '/usuarios',
++            '/usuarios/data',
++            '/materias/data',
++            '/competencias/data',
++            '/notas-estudiantes',
++            "/calificaciones/{$this->materiaId}/1",
++            "/notas/{$this->actividadId}",
++            "/notas-actividades/{$this->materiaId}/1",
++            '/tabla-notas',
++            '/periodos/data',
++            '/prueba',
++            "/tabla-prueba/{$this->materiaId}/1/1",
++            '/gestion-roles/data',
++            '/gestion-permisos/data',
++            '/gestion-permisos',
++            '/gestion-pagos/data',
++            '/informes',
++            '/informes/generarInforme',
++            '/informes/exportar',
++            '/informes/facturacion-electronica',
++            '/informes/facturacion-electronica/export',
++            '/informes/facturacion-electronica/data',
++            "/certificados/{$this->estudiante->id}",
++        ];
++
++        foreach ($routes as $uri) {
++            $response = $this->get($uri);
++            $response->assertRedirect('/login');
++        }
++    }
++
++    public function test_edit_user_and_usuarios_data_permissions(): void
++    {
++        $this->actingAs($this->estudiante)->get('/edit-user/1')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/edit-user/1')->assertStatus(403);
++        $this->actingAs($this->padre)->get('/edit-user/1')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/edit-user/1')->assertOk();
++        $this->actingAs($this->superAdmin)->get('/edit-user/1')->assertOk();
++
++        $this->actingAs($this->estudiante)->get('/usuarios')->assertStatus(403);
++        $this->actingAs($this->padre)->get('/usuarios')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/usuarios')->assertOk();
++        $this->actingAs($this->finanzas)->get('/usuarios')->assertOk();
++
++        $this->actingAs($this->estudiante)->get('/usuarios/data')->assertStatus(403);
++        $this->actingAs($this->padre)->get('/usuarios/data')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/usuarios/data')->assertOk();
++        $this->actingAs($this->finanzas)->get('/usuarios/data')->assertOk();
++        $this->actingAs($this->superAdmin)->get('/usuarios/data')->assertOk();
++
++        // Profesor con solo 'ver usuarios' no puede exportar Excel completo
++        $this->actingAs($this->profesorTitular)->get('/usuarios/data?action=export')->assertStatus(403);
++    }
++
++    public function test_materias_data_and_competencias_data_permissions(): void
++    {
++        $this->actingAs($this->padre)->get('/materias/data')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/materias/data')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/materias/data')->assertOk();
++        $this->actingAs($this->superAdmin)->get('/materias/data')->assertOk();
++
++        // Estudiante que pasa PaymentStatus (sin registro en usuario_estado_pago) y posee 'ver materias'/'ver notas' recibe 200
++        $this->actingAs($this->estudiante)->get('/materias/data')->assertOk();
++
++        // Estudiante que pasa PaymentStatus pero SIN permisos de materias/notas recibe 403
++        $estudianteSinPermisos = Usuario::create([
++            'nombre' => 'Sin',
++            'apellido' => 'Permisos',
++            'nuip' => 100099,
++            'correo' => 'sin_permisos_100099@example.test',
++            'password_hash' => 'password',
++        ]);
++        $rolSinPermisos = Role::firstOrCreate(['name' => 'estudiante-sin-permisos', 'guard_name' => 'web']);
++        $estudianteSinPermisos->assignRole($rolSinPermisos);
++        $this->actingAs($estudianteSinPermisos)->get('/materias/data')->assertStatus(403);
++
++        $this->actingAs($this->estudiante)->get('/competencias/data')->assertStatus(403);
++        $this->actingAs($this->padre)->get('/competencias/data')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/competencias/data')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/competencias/data')->assertOk();
++        $this->actingAs($this->superAdmin)->get('/competencias/data')->assertOk();
++    }
++
++    public function test_informes_and_certificados_permissions(): void
++    {
++        // Facturación electrónica (Route::view con string válido + permission:administrar facturacion)
++        $this->actingAs($this->estudiante)->get('/informes/facturacion-electronica/data')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/informes/facturacion-electronica/data')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/informes/facturacion-electronica/data')->assertOk();
++        $this->actingAs($this->superAdmin)->get('/informes/facturacion-electronica/data')->assertOk();
++
++        $this->actingAs($this->estudiante)->get('/informes/facturacion-electronica')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/informes/facturacion-electronica')->assertStatus(403);
++        $this->actingAs($this->estudiante)->get('/informes/facturacion-electronica/export')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/informes/facturacion-electronica/export')->assertStatus(403);
++
++        // Informes académicos + aislamiento por profesor_id (3 materias reprobadas para tipoInforme 'reprobados')
++        DB::table('base_materia')->insert([
++            ['id' => 2, 'nombre_materia' => 'SCIENCE'],
++            ['id' => 3, 'nombre_materia' => 'ENGLISH'],
++        ]);
++        $materia2Id = DB::table('materias')->insertGetId([
++            'materia_id' => 2,
++            'profesor_id' => $this->profesorTitular->id,
++            'grado_id' => 1,
++            'grupo_id' => 1,
++            'intensidad_horaria' => 4,
++        ]);
++        $materia3Id = DB::table('materias')->insertGetId([
++            'materia_id' => 3,
++            'profesor_id' => $this->profesorTitular->id,
++            'grado_id' => 1,
++            'grupo_id' => 1,
++            'intensidad_horaria' => 4,
++        ]);
++        DB::table('notas_finales_materias')->insert([
++            ['estudiante_id' => $this->estudiante->id, 'materia_id' => $this->materiaId, 'periodo_id' => 1, 'nota_final' => 3.0],
++            ['estudiante_id' => $this->estudiante->id, 'materia_id' => $materia2Id, 'periodo_id' => 1, 'nota_final' => 3.5],
++            ['estudiante_id' => $this->estudiante->id, 'materia_id' => $materia3Id, 'periodo_id' => 1, 'nota_final' => 4.0],
++        ]);
++
++        $this->actingAs($this->estudiante)->get('/informes')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/informes')->assertStatus(403);
++        $this->actingAs($this->estudiante)->get('/informes/generarInforme')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/informes/generarInforme')->assertStatus(403);
++        $this->actingAs($this->estudiante)->get('/informes/exportar')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/informes/exportar')->assertStatus(403);
++
++        // Profesor titular ve los reprobados de sus materias; profesor ajeno recibe lista vacía
++        $titularInforme = $this->actingAs($this->profesorTitular)->get('/informes/generarInforme/1/1');
++        $titularInforme->assertOk();
++        $this->assertCount(1, $titularInforme->json());
++        $this->assertSame('MATH', $titularInforme->json('0.materias.0.materia'));
++
++        $ajenoInforme = $this->actingAs($this->profesorAjeno)->get('/informes/generarInforme/1/1');
++        $ajenoInforme->assertOk();
++        $this->assertSame([], $ajenoInforme->json());
++
++        // Administrador general ve el informe institucional
++        $adminInforme = $this->actingAs($this->adminGeneral)->get('/informes/generarInforme/1/1');
++        $adminInforme->assertOk();
++        $this->assertCount(1, $adminInforme->json());
++
++        // Certificados (negativos y positivos)
++        $this->actingAs($this->estudiante)->get("/certificados/{$this->estudiante->id}")->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get("/certificados/{$this->estudiante->id}")->assertStatus(403);
++        $this->actingAs($this->finanzas)->get("/certificados/{$this->estudiante->id}")->assertStatus(403);
++        $this->actingAs($this->padre)->get("/certificados/{$this->estudiante->id}")->assertStatus(403);
++
++        $this->actingAs($this->adminGeneral)
++            ->withSession(['school_year' => date('Y')])
++            ->get("/certificados/{$this->estudiante->id}")
++            ->assertOk();
++        $this->assertTrue($this->superAdmin->can('administracion general'));
++    }
++
++    public function test_admin_datatables_prueba_and_periodos_permissions(): void
++    {
++        // gestion-roles/data y gestion-permisos/data
++        $this->actingAs($this->estudiante)->get('/gestion-roles/data')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/gestion-roles/data')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/gestion-roles/data')->assertStatus(403);
++        $this->actingAs($this->superAdmin)->get('/gestion-roles/data')->assertOk();
++
++        $this->actingAs($this->estudiante)->get('/gestion-permisos/data')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/gestion-permisos/data')->assertStatus(403);
++        $this->actingAs($this->superAdmin)->get('/gestion-permisos/data')->assertOk();
++
++        $permManager = $this->createUsuarioWithRole(100009, 'gestor-permisos', ['administrar permisos']);
++        $this->actingAs($permManager)->get('/gestion-permisos/data')->assertOk();
++
++        // gestion-pagos/data
++        $this->actingAs($this->estudiante)->get('/gestion-pagos/data')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/gestion-pagos/data')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/gestion-pagos/data')->assertOk();
++        $this->actingAs($this->superAdmin)->get('/gestion-pagos/data')->assertOk();
++
++        // periodos/data exige 'administrar periodos', no 'administrar usuarios'
++        $this->actingAs($this->finanzas)->get('/periodos/data')->assertStatus(403);
++        $periodManager = $this->createUsuarioWithRole(100010, 'gestor-periodos', ['administrar periodos']);
++        $this->actingAs($periodManager)->get('/periodos/data')->assertOk();
++
++        // prueba restringida a Super-Admin
++        $this->actingAs($this->estudiante)->get('/prueba')->assertStatus(403);
++        $this->actingAs($this->profesorTitular)->get('/prueba')->assertStatus(403);
++        $this->actingAs($this->finanzas)->get('/prueba')->assertStatus(403);
++    }
++
++    public function test_grade_routes_require_administrar_notas_and_subject_ownership(): void
++    {
++        // Estudiante bloqueado en todas las rutas docentes de notas
++        $this->actingAs($this->estudiante)->get("/notas-estudiantes?materia={$this->materiaId}&periodo=1")->assertStatus(403);
++        $this->actingAs($this->estudiante)->get("/calificaciones/{$this->materiaId}/1")->assertStatus(403);
++        $this->actingAs($this->estudiante)->get("/notas/{$this->actividadId}")->assertStatus(403);
++        $this->actingAs($this->estudiante)->get("/notas-actividades/{$this->materiaId}/1")->assertStatus(403);
++        $this->actingAs($this->estudiante)->get("/tabla-notas?actividad_id={$this->actividadId}")->assertStatus(403);
++
++        // Profesor ajeno a la materia recibe 403
++        $this->actingAs($this->profesorAjeno)->get("/notas-estudiantes?materia={$this->materiaId}&periodo=1")->assertStatus(403);
++        $this->actingAs($this->profesorAjeno)->get("/calificaciones/{$this->materiaId}/1")->assertStatus(403);
++        $this->actingAs($this->profesorAjeno)->get("/notas/{$this->actividadId}")->assertStatus(403);
++        $this->actingAs($this->profesorAjeno)->get("/notas-actividades/{$this->materiaId}/1")->assertStatus(403);
++        $this->actingAs($this->profesorAjeno)->get("/tabla-notas?actividad_id={$this->actividadId}")->assertStatus(403);
++
++        // Profesor titular pasa autorización en lectura
++        $this->actingAs($this->profesorTitular)->get("/notas/{$this->actividadId}")->assertOk();
++        $this->actingAs($this->profesorTitular)->get("/tabla-notas?actividad_id={$this->actividadId}")->assertOk();
++        $this->actingAs($this->superAdmin)->get("/notas/{$this->actividadId}")->assertOk();
++
++        // Escritura POST /notas/save: profesor ajeno bloqueado (403), titular permitido (200)
++        $this->actingAs($this->profesorAjeno)
++            ->postJson('/notas/save', [
++                'actividad_id' => $this->actividadId,
++                'notas' => [
++                    ['id' => $this->estudiante->id, 'valor' => 9.5],
++                ],
++            ])
++            ->assertStatus(403);
++
++        $this->assertDatabaseMissing('notas', [
++            'estudiante_id' => $this->estudiante->id,
++            'actividad_id' => $this->actividadId,
++        ]);
++
++        $this->actingAs($this->profesorTitular)
++            ->postJson('/notas/save', [
++                'actividad_id' => $this->actividadId,
++                'notas' => [
++                    ['id' => $this->estudiante->id, 'valor' => 8.5],
++                ],
++            ])
++            ->assertOk()
++            ->assertJson(['success' => true]);
++
++        $this->assertDatabaseHas('notas', [
++            'estudiante_id' => $this->estudiante->id,
++            'actividad_id' => $this->actividadId,
++            'valor' => 8.5,
++        ]);
++
++        // Escritura POST /notas/saveNotasActividades: profesor ajeno bloqueado (403), titular permitido (200)
++        $this->actingAs($this->profesorAjeno)
++            ->postJson('/notas/saveNotasActividades', [
++                'notas' => [
++                    [
++                        'estudiante_id' => $this->estudiante->id,
++                        'actividad_id' => $this->actividadId,
++                        'valor' => 1.0,
++                        'observacion' => 'No autorizado',
++                    ],
++                ],
++            ])
++            ->assertStatus(403);
++
++        $this->actingAs($this->profesorTitular)
++            ->postJson('/notas/saveNotasActividades', [
++                'notas' => [
++                    [
++                        'estudiante_id' => $this->estudiante->id,
++                        'actividad_id' => $this->actividadId,
++                        'valor' => 9.0,
++                        'observacion' => 'Buen trabajo',
++                    ],
++                ],
++            ])
++            ->assertOk()
++            ->assertJson(['success' => true]);
++
++        $this->assertDatabaseHas('notas', [
++            'estudiante_id' => $this->estudiante->id,
++            'actividad_id' => $this->actividadId,
++            'valor' => 9.0,
++        ]);
++
++        // Escritura POST /notas/saveComentarios: profesor ajeno (403), titular (200), null user (401)
++        $this->actingAs($this->profesorAjeno)
++            ->postJson('/notas/saveComentarios', [
++                'comentarios' => [
++                    [
++                        'estudiante_id' => $this->estudiante->id,
++                        'periodo_id' => 1,
++                        'comentario' => 'No autorizado',
++                    ],
++                ],
++            ])
++            ->assertStatus(403);
++
++        $this->actingAs($this->profesorTitular)
++            ->postJson('/notas/saveComentarios', [
++                'comentarios' => [
++                    [
++                        'estudiante_id' => $this->estudiante->id,
++                        'periodo_id' => 1,
++                        'comentario' => 'Excelente desempeño',
++                    ],
++                ],
++            ])
++            ->assertOk()
++            ->assertJson(['success' => true]);
++
++        $this->assertDatabaseHas('comentarios_estudiante_periodo', [
++            'estudiante_id' => $this->estudiante->id,
++            'periodo_id' => 1,
++            'comentario' => 'Excelente desempeño',
++        ]);
++
++        Auth::logout();
++        $comentariosCtrl = new ComentariosController;
++        try {
++            $comentariosCtrl->saveComentarios(Request::create('/notas/saveComentarios', 'POST'));
++            $this->fail('Se esperaba HttpException 401 cuando Auth::user() es null en ComentariosController');
++        } catch (HttpException $e) {
++            $this->assertSame(401, $e->getStatusCode());
++        }
++    }
++
++    public function test_delete_controller_enforces_per_resource_permissions(): void
++    {
++        // Profesor con 'administrar materias' NO puede eliminar Usuarios ni Roles
++        $this->actingAs($this->profesorTitular)
++            ->postJson('/generic-delete', [
++                'controller' => 'Usuarios',
++                'functionName' => 'delete',
++                'id' => $this->estudiante->id,
++            ])
++            ->assertStatus(403);
++
++        $this->actingAs($this->profesorTitular)
++            ->postJson('/generic-delete', [
++                'controller' => 'RolesyPermisos',
++                'functionName' => 'deleteRole',
++                'id' => 1,
++                'isService' => true,
++            ])
++            ->assertStatus(403);
++
++        $this->actingAs($this->profesorTitular)
++            ->postJson('/bulk-delete', [
++                'model' => 'Usuario',
++                'functionName' => 'delete',
++                'ids' => [$this->estudiante->id],
++            ])
++            ->assertStatus(403);
++
++        // Profesor ajeno NO puede eliminar Materia, Actividad ni Competencia de otro profesor
++        $this->actingAs($this->profesorAjeno)
++            ->postJson('/generic-delete', [
++                'controller' => 'Materias',
++                'functionName' => 'delete',
++                'id' => $this->materiaId,
++            ])
++            ->assertStatus(403);
++
++        $this->actingAs($this->profesorAjeno)
++            ->postJson('/generic-delete', [
++                'controller' => 'Actividades',
++                'functionName' => 'delete',
++                'id' => $this->actividadId,
++            ])
++            ->assertStatus(403);
++
++        $this->actingAs($this->profesorAjeno)
++            ->postJson('/generic-delete', [
++                'controller' => 'Competencias',
++                'functionName' => 'delete',
++                'id' => 1,
++            ])
++            ->assertStatus(403);
++
++        $this->actingAs($this->profesorAjeno)
++            ->postJson('/bulk-delete', [
++                'model' => 'Actividad',
++                'functionName' => 'delete',
++                'ids' => [$this->actividadId],
++            ])
++            ->assertStatus(403);
++
++        $this->assertDatabaseHas('actividades', ['id' => $this->actividadId]);
++
++        // Caso positivo: profesor titular SÍ puede eliminar su propia actividad vía generic-delete y bulk-delete
++        $otraActividadId = DB::table('actividades')->insertGetId([
++            'nombre' => 'Act propia 2',
++            'descripcion' => 'Desc',
++            'materia_id' => $this->materiaId,
++            'competencia_id' => 1,
++            'periodo_id' => 1,
++            'tipo_nota' => 1,
++            'tipo_nota_id' => 1,
++            'porcentaje' => 100,
++        ]);
++
++        $this->actingAs($this->profesorTitular)
++            ->postJson('/generic-delete', [
++                'controller' => 'Actividades',
++                'functionName' => 'delete',
++                'id' => $otraActividadId,
++            ])
++            ->assertOk();
++
++        $this->assertDatabaseMissing('actividades', ['id' => $otraActividadId]);
++
++        $bulkActividadId = DB::table('actividades')->insertGetId([
++            'nombre' => 'Act propia bulk',
++            'descripcion' => 'Desc',
++            'materia_id' => $this->materiaId,
++            'competencia_id' => 1,
++            'periodo_id' => 1,
++            'tipo_nota' => 1,
++            'tipo_nota_id' => 1,
++            'porcentaje' => 100,
++        ]);
++
++        $this->actingAs($this->profesorTitular)
++            ->postJson('/bulk-delete', [
++                'model' => 'Actividad',
++                'functionName' => 'delete',
++                'ids' => [$bulkActividadId],
++            ])
++            ->assertOk()
++            ->assertJson(['count' => 1]);
++
++        $this->assertDatabaseMissing('actividades', ['id' => $bulkActividadId]);
++    }
++
++    public function test_documentos_ver_blocks_idor_non_numeric_id_and_null_user(): void
++    {
++        // ID no numérico rechazado por whereNumber
++        $this->actingAs($this->superAdmin)
++            ->get('/documentos/ver/contrato/no-numerico')
++            ->assertStatus(404);
++
++        // Estudiante no puede ver contrato de otro estudiante
++        $this->actingAs($this->estudiante)
++            ->get("/documentos/ver/contrato/{$this->otroEstudiante->id}")
++            ->assertStatus(404);
++
++        // Invocación directa sin usuario autenticado aborta 401
++        Auth::logout();
++        $controller = new MostrarContratosController;
++        try {
++            $controller->mostrar('contrato', $this->estudiante->id);
++            $this->fail('Se esperaba HttpException 401 cuando Auth::user() es null');
++        } catch (HttpException $e) {
++            $this->assertSame(401, $e->getStatusCode());
++        }
++    }
++
++    public function test_controllers_handle_null_auth_user_safely_without_constructor_crash(): void
++    {
++        Auth::logout();
++
++        $materias = app()->make(MateriasController::class);
++        $usuarios = app()->make(UsuariosController::class);
++        $competencias = app()->make(CompetenciasController::class);
++        $actividades = app()->make(ActividadesController::class);
++
++        foreach ([
++            fn () => $materias->getUserData(),
++            fn () => $usuarios->userData(Request::create('/usuarios/data', 'GET')),
++            fn () => $competencias->getUserData(),
++            fn () => $actividades->getUserData(),
++        ] as $call) {
++            try {
++                $call();
++                $this->fail('Se esperaba HttpException 401 cuando Auth::user() es null');
++            } catch (HttpException $e) {
++                $this->assertSame(401, $e->getStatusCode());
++            }
++        }
++    }
++
++    public function test_matricula_uses_role_whitelist_against_idor(): void
++    {
++        DB::table('usuario_estado_pago')->insert([
++            'usuario_id' => $this->padre->id,
++            'estado_pago' => 'no',
++        ]);
++        DB::table('pago_matricula')->insert([
++            'user_id' => $this->padre->id,
++            'estado_pago' => 'si',
++        ]);
++
++        // Un padre (no administrador/Super-Admin) intentando abrir matrícula de otro ID es forzado a su propio ID
++        $this->actingAs($this->padre);
++        request()->setUserResolver(fn () => Auth::user());
++        $route = app('router')->getRoutes()->getByName('matricula');
++        $view = ($route->getAction('uses'))($this->otroEstudiante->id);
++        $this->assertSame($this->padre->id, $view->getData()['estudianteId']);
++
++        // Un Super-Admin sí puede abrir el estudianteId solicitado
++        $this->actingAs($this->superAdmin);
++        request()->setUserResolver(fn () => Auth::user());
++        $adminView = ($route->getAction('uses'))($this->otroEstudiante->id);
++        $this->assertSame($this->otroEstudiante->id, $adminView->getData()['estudianteId']);
++    }
++
++    private function createUsuarioWithRole(int $nuip, string $roleName, array $permissions): Usuario
++    {
++        $usuario = Usuario::create([
++            'nombre' => ucfirst($roleName),
++            'apellido' => 'Test',
++            'nuip' => $nuip,
++            'correo' => "{$roleName}_{$nuip}@example.test",
++            'password_hash' => 'password',
++        ]);
++
++        $role = Role::firstOrCreate([
++            'name' => $roleName,
++            'guard_name' => 'web',
++        ]);
++
++        if (! empty($permissions)) {
++            $role->syncPermissions($permissions);
++        }
++
++        $usuario->assignRole($role);
++
++        return $usuario;
++    }
++
++    private function createTestSchema(): void
++    {
++        Schema::create('usuarios', function (Blueprint $table) {
++            $table->id();
++            $table->string('nombre');
++            $table->string('apellido');
++            $table->bigInteger('nuip')->unique();
++            $table->string('correo')->nullable();
++            $table->string('password_hash');
++            $table->rememberToken();
++            $table->timestamps();
++        });
++
++        Schema::create('usuario_retirado', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('usuario_id')->unique();
++            $table->string('motivo_retiro');
++            $table->timestamps();
++        });
++
++        Schema::create('usuario_estado_pago', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('usuario_id');
++            $table->string('estado_pago');
++            $table->timestamps();
++        });
++
++        Schema::create('pago_matricula', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('user_id');
++            $table->string('estado_pago');
++            $table->timestamps();
++        });
++
++        Schema::create('grados', function (Blueprint $table) {
++            $table->id();
++            $table->string('grado');
++            $table->timestamps();
++        });
++
++        Schema::create('grupos', function (Blueprint $table) {
++            $table->id();
++            $table->string('grupo');
++            $table->timestamps();
++        });
++
++        Schema::create('usuario_grado', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('usuario_id');
++            $table->unsignedBigInteger('grado_id');
++            $table->unsignedBigInteger('grupo_id');
++            $table->timestamps();
++        });
++
++        Schema::create('base_materia', function (Blueprint $table) {
++            $table->id();
++            $table->string('nombre_materia');
++            $table->timestamps();
++        });
++
++        Schema::create('materias', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('profesor_id');
++            $table->unsignedBigInteger('grado_id');
++            $table->unsignedBigInteger('grupo_id');
++            $table->integer('intensidad_horaria')->default(2);
++            $table->timestamps();
++        });
++
++        Schema::create('periodos', function (Blueprint $table) {
++            $table->id();
++            $table->integer('periodo');
++            $table->date('fecha_inicio');
++            $table->date('fecha_fin');
++            $table->timestamps();
++        });
++
++        Schema::create('competencias', function (Blueprint $table) {
++            $table->id();
++            $table->string('nombre');
++            $table->text('descripcion')->nullable();
++            $table->unsignedBigInteger('periodo_id');
++            $table->unsignedBigInteger('profesor_id');
++            $table->integer('porcentaje')->default(100);
++            $table->timestamps();
++        });
++
++        Schema::create('materia_has_competencia', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('competencia_id');
++            $table->timestamps();
++        });
++
++        Schema::create('tipo_notas', function (Blueprint $table) {
++            $table->id();
++            $table->string('tipo');
++            $table->float('porcentaje')->default(100);
++            $table->timestamps();
++        });
++
++        Schema::create('actividades', function (Blueprint $table) {
++            $table->id();
++            $table->string('nombre');
++            $table->text('descripcion')->nullable();
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('competencia_id');
++            $table->unsignedBigInteger('periodo_id');
++            $table->unsignedBigInteger('tipo_nota')->default(1);
++            $table->unsignedBigInteger('tipo_nota_id')->default(1);
++            $table->float('porcentaje')->default(100);
++            $table->timestamps();
++        });
++
++        Schema::create('notas', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('actividad_id');
++            $table->float('valor')->default(0);
++            $table->text('observacion')->nullable();
++            $table->timestamps();
++        });
++
++        Schema::create('notas_finales_competencias', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('competencia_id');
++            $table->float('nota_final')->default(0);
++            $table->timestamps();
++        });
++
++        Schema::create('notas_finales_materias', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('periodo_id');
++            $table->float('nota_final')->default(0);
++            $table->timestamps();
++        });
++
++        Schema::create('notas_recuperaciones', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('periodo_id');
++            $table->float('nota_final')->default(0);
++            $table->timestamps();
++        });
++
++        Schema::create('comentarios_estudiante_periodo', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('periodo_id');
++            $table->text('comentario');
++            $table->timestamps();
++        });
++
++        $tableNames = config('permission.table_names');
++        $columnNames = config('permission.column_names');
++        $pivotRole = $columnNames['role_pivot_key'] ?? 'role_id';
++        $pivotPermission = $columnNames['permission_pivot_key'] ?? 'permission_id';
++
++        Schema::create($tableNames['permissions'], function (Blueprint $table) {
++            $table->bigIncrements('id');
++            $table->string('name');
++            $table->string('guard_name');
++            $table->timestamps();
++            $table->unique(['name', 'guard_name']);
++        });
++
++        Schema::create($tableNames['roles'], function (Blueprint $table) {
++            $table->bigIncrements('id');
++            $table->string('name');
++            $table->string('guard_name');
++            $table->timestamps();
++            $table->unique(['name', 'guard_name']);
++        });
++
++        Schema::create($tableNames['model_has_permissions'], function (Blueprint $table) use ($columnNames, $pivotPermission) {
++            $table->unsignedBigInteger($pivotPermission);
++            $table->string('model_type');
++            $table->unsignedBigInteger($columnNames['model_morph_key']);
++            $table->primary([$pivotPermission, $columnNames['model_morph_key'], 'model_type']);
++        });
++
++        Schema::create($tableNames['model_has_roles'], function (Blueprint $table) use ($columnNames, $pivotRole) {
++            $table->unsignedBigInteger($pivotRole);
++            $table->string('model_type');
++            $table->unsignedBigInteger($columnNames['model_morph_key']);
++            $table->primary([$pivotRole, $columnNames['model_morph_key'], 'model_type']);
++        });
++
++        Schema::create($tableNames['role_has_permissions'], function (Blueprint $table) use ($pivotPermission, $pivotRole) {
++            $table->unsignedBigInteger($pivotPermission);
++            $table->unsignedBigInteger($pivotRole);
++            $table->primary([$pivotPermission, $pivotRole]);
++        });
++    }
++}

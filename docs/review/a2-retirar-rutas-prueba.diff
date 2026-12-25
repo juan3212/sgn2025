@@ -1,0 +1,36 @@
+diff --git a/resources/views/pruebas.blade.php b/resources/views/pruebas.blade.php
+deleted file mode 100644
+index 937e000..0000000
+--- a/resources/views/pruebas.blade.php
++++ /dev/null
+@@ -1,4 +0,0 @@
+-<x-app-layout>
+-    <link rel="stylesheet" href="{{ asset('css/notas.css') }}">
+-    <livewire:pages.profesores.notas-periodo :periodoId="4" :materiaId="199" />
+-</x-app-layout>
+diff --git a/routes/web.php b/routes/web.php
+index 3f0f23d..2ac65c7 100644
+--- a/routes/web.php
++++ b/routes/web.php
+@@ -6,11 +6,6 @@
+ use App\Models\NotaFinalMateria;
+ use Illuminate\Support\Facades\Session;
+ 
+-Route::get("pruebaServicio", function () {
+-    $service = new App\Services\CambiarGradoUsuarioService();
+-    $service->changeGradeUser(953, 10, 3, 10, 2, 1);
+-})->middleware(["auth", "verified", "role:Super-Admin"]);
+-
+ Route::get("/", [App\Http\Controllers\MateriasController::class, "render"])
+     ->middleware(["auth", "paymentStatus"])
+     ->name("home");
+@@ -306,9 +301,6 @@
+     ->middleware(["auth", "permission:administrar materias"])
+     ->name("bulk-delete");
+ 
+-#rutas Prueba
+-Route::view("prueba", "pruebas")->name("prueba");
+-
+ # Dashboard Administrador
+ Route::view("dashboard-administrador", "pages.administrador.dashboard")
+     ->middleware(["auth", "permission:administracion general"])

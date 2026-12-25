@@ -1,0 +1,1409 @@
+diff --git a/app/Console/Commands/CrearNuevoCiclo.php b/app/Console/Commands/CrearNuevoCiclo.php
+index 1592561..4678e51 100644
+--- a/app/Console/Commands/CrearNuevoCiclo.php
++++ b/app/Console/Commands/CrearNuevoCiclo.php
+@@ -2,10 +2,12 @@
+ 
+ namespace App\Console\Commands;
+ 
++use App\Services\SchoolDatabaseManager;
+ use Illuminate\Console\Command;
+ use Illuminate\Support\Facades\DB;
+-use Illuminate\Support\Facades\Config;
++use Illuminate\Support\Facades\Process;
+ use Illuminate\Support\Facades\Schema;
++use Throwable;
+ 
+ class CrearNuevoCiclo extends Command
+ {
+@@ -23,114 +25,234 @@ class CrearNuevoCiclo extends Command
+      */
+     protected $description = 'Clona la base de datos actual, crea la del nuevo año y limpia las tablas transaccionales';
+ 
++    public function __construct(
++        private ?SchoolDatabaseManager $databaseManager = null
++    ) {
++        parent::__construct();
++    }
++
+     /**
+      * Execute the console command.
+      */
+     public function handle()
+     {
+-        $newYear = $this->argument('year');
+-        $dbOrigen = DB::connection()->getDatabaseName();
+-        $dbDestino = 'sgn' . $newYear;
++        $newYear = (string) $this->argument('year');
++
++        if (! preg_match('/^\d{4}$/', $newYear)) {
++            $this->error('Año escolar inválido. Debe ser un año numérico de 4 dígitos.');
++
++            return self::FAILURE;
++        }
++
++        $databaseManager = $this->databaseManager ?? app(SchoolDatabaseManager::class);
++        $connectionName = $databaseManager->resolveConnectionName();
++        $dbOrigen = DB::connection($connectionName)->getDatabaseName()
++            ?: $databaseManager->resolveConnectionParameters($connectionName)['database'];
++
++        if ($dbOrigen === '') {
++            $this->error('No se pudo determinar la base de datos de origen desde la configuración.');
++
++            return self::FAILURE;
++        }
++
++        $dbDestino = 'sgn'.$newYear;
+ 
+         $this->info("Iniciando proceso: $dbOrigen -> $dbDestino");
+ 
+         // 1. Verificar si ya existe
+-        $exists = DB::select("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?", [$dbDestino]);
+-        if (!empty($exists)) {
++        $exists = DB::connection($connectionName)->select(
++            'SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?',
++            [$dbDestino]
++        );
++        if (! empty($exists)) {
+             $this->error("¡La base de datos $dbDestino ya existe! Proceso abortado para evitar borrar datos.");
+-            return;
++
++            return self::FAILURE;
+         }
+ 
+         // 2. Crear la nueva Base de Datos
+         $this->info("Creando base de datos $dbDestino...");
+-        DB::statement("CREATE DATABASE $dbDestino CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+-
+-        // 3. Clonar Estructura y Datos (Usando mysqldump es lo más seguro)
+-        // Nota: Esto requiere que 'mysqldump' y 'mysql' estén en las variables de entorno de tu servidor/PC
+-        $usuario = env('DB_USERNAME');
+-        $password = env('DB_PASSWORD');
+-        $host = env('DB_HOST');
+-
+-        // Comando para clonar (Exportar | Importar en una sola línea)
+-        // Usamos --routines para copiar procedimientos almacenados si tienes
+-        $cmd = "mysqldump -h $host -u $usuario " . ($password ? "-p$password" : "") . " --routines $dbOrigen | mysql -h $host -u $usuario " . ($password ? "-p$password" : "") . " $dbDestino";
+-
+-        $this->info("Clonando tablas y datos (esto puede tardar unos segundos)...");
+-        // Ejecutar comando en terminal del sistema
+-        exec($cmd, $output, $returnVar);
+-
+-        if ($returnVar !== 0) {
+-            $this->error("Error al clonar la base de datos. Verifica que mysqldump esté instalado.");
+-            // Opcional: Borrar la DB vacía creada
+-            DB::statement("DROP DATABASE $dbDestino");
+-            return;
++        DB::connection($connectionName)->statement("CREATE DATABASE `{$dbDestino}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
++
++        // 3. Clonar Estructura y Datos con Process (sin pipe de shell ni contraseña en argv)
++        $this->info('Clonando tablas y datos (esto puede tardar unos segundos)...');
++
++        if (! $this->cloneDatabase($databaseManager, $connectionName, $dbOrigen, $dbDestino)) {
++            DB::connection($connectionName)->statement("DROP DATABASE `{$dbDestino}`");
++
++            return self::FAILURE;
+         }
+ 
+         // 4. Conectarse a la NUEVA base de datos para limpiar
+         $this->info("Limpiando datos antiguos en $dbDestino...");
+ 
+-        // Cambiar conexión en caliente
+-        Config::set('database.connections.mysql.database', $dbDestino);
+-        DB::purge('mysql');
+-        DB::reconnect('mysql');
+-
+-        // 5. Ejecutar Limpieza (Truncate)
+-        // Desactivar FK checks
+-        DB::statement('SET FOREIGN_KEY_CHECKS=0;');
+-
+-        $tablasParaLimpiar = [
+-            'notas',
+-            'notas_finales_materias',
+-            'notas_finales_competencias',
+-            'notas_recuperaciones',
+-            'actividades',
+-            'competencias',
+-            'materias',
+-            'materia_has_competencia',
+-            'pago_matricula',
+-            'usuario_estado_pago',
+-            'usuarios_promovidos',
+-            'usuario_bloqueado',
+-            'matricula_completada_info',
+-            'comentarios_estudiante_periodo',
+-            'usuario_facturacion'
+-            // Agrega aquí cualquier otra tabla que deba empezar vacía
+-        ];
++        $switchedToDestino = false;
++        $foreignKeyChecksDisabled = false;
++
++        try {
++            // Marcar antes de mutar configuración para garantizar restauración en finally si falla la reconexión
++            $switchedToDestino = true;
++            $databaseManager->switchDatabase($connectionName, $dbDestino);
++
++            // 5. Ejecutar Limpieza (Truncate)
++            // Desactivar FK checks
++            DB::connection($connectionName)->statement('SET FOREIGN_KEY_CHECKS=0;');
++            $foreignKeyChecksDisabled = true;
++
++            $tablasParaLimpiar = [
++                'notas',
++                'notas_finales_materias',
++                'notas_finales_competencias',
++                'notas_recuperaciones',
++                'actividades',
++                'competencias',
++                'materias',
++                'materia_has_competencia',
++                'pago_matricula',
++                'usuario_estado_pago',
++                'usuarios_promovidos',
++                'usuario_bloqueado',
++                'matricula_completada_info',
++                'comentarios_estudiante_periodo',
++                'usuario_facturacion',
++                // Agrega aquí cualquier otra tabla que deba empezar vacía
++            ];
++
++            foreach ($tablasParaLimpiar as $tabla) {
++                if (Schema::connection($connectionName)->hasTable($tabla)) {
++                    DB::connection($connectionName)->table($tabla)->truncate();
++                    $this->line(" - Tabla $tabla limpiada.");
++                }
++            }
+ 
+-        foreach ($tablasParaLimpiar as $tabla) {
+-            if (Schema::hasTable($tabla)) {
+-                DB::table($tabla)->truncate();
+-                $this->line(" - Tabla $tabla limpiada.");
++            $this->info('4. Ejecutando promoción de estudiantes...');
++            $resultados = $this->promoverEstudiantes($connectionName);
++        } finally {
++            if ($foreignKeyChecksDisabled) {
++                try {
++                    // Reactivar FK checks
++                    DB::connection($connectionName)->statement('SET FOREIGN_KEY_CHECKS=1;');
++                } catch (Throwable) {
++                    // No impedir la restauración de la conexión original si la sesión actual falló
++                }
+             }
++
++            if ($switchedToDestino) {
++                // Restaurar la conexión original (crítico para colas, CLI encadenado y Artisan::call desde HTTP)
++                $databaseManager->switchDatabase($connectionName, $dbOrigen);
++            }
++        }
++
++        // Invalidar caché solo cuando el nuevo ciclo quedó limpio, promovido y la conexión restaurada
++        $databaseManager->forgetSchemaCache($dbDestino, $connectionName);
++
++        $this->info('=== PROCESO COMPLETADO ===');
++        $this->info('Resumen de Promoción:');
++        $this->info('- Promovidos por regla especial: '.$resultados['excepcion']);
++        $this->info('- Promovidos al siguiente grado: '.$resultados['regular']);
++        $this->info('- Sin cambios (Grado Máximo): '.$resultados['sin_cambios']);
++
++        return self::SUCCESS;
++    }
++
++    private function cloneDatabase(
++        SchoolDatabaseManager $databaseManager,
++        string $connectionName,
++        string $dbOrigen,
++        string $dbDestino
++    ): bool {
++        $params = $databaseManager->resolveConnectionParameters($connectionName);
++
++        $connectionArgs = ['-h', $params['host']];
++        if ($params['port'] !== '') {
++            $connectionArgs[] = '-P';
++            $connectionArgs[] = $params['port'];
++        }
++        if ($params['unix_socket'] !== '') {
++            $connectionArgs[] = '-S';
++            $connectionArgs[] = $params['unix_socket'];
+         }
+-        $this->info("4. Ejecutando promoción de estudiantes...");
+-        $resultados = $this->promoverEstudiantes();
++        if ($params['username'] !== '') {
++            $connectionArgs[] = '-u';
++            $connectionArgs[] = $params['username'];
++        }
++
++        $env = $params['password'] !== '' ? ['MYSQL_PWD' => $params['password']] : [];
++
++        $dumpFile = tempnam(sys_get_temp_dir(), 'sgn_ciclo_');
++        if ($dumpFile === false) {
++            $this->error('No se pudo crear el archivo temporal para clonar la base de datos.');
++
++            return false;
++        }
++
++        $stream = null;
++
++        try {
++            $dumpCommand = array_merge(
++                ['mysqldump'],
++                $connectionArgs,
++                ['--routines', '--result-file='.$dumpFile, $dbOrigen]
++            );
++
++            $dumpResult = Process::forever()->env($env)->run($dumpCommand);
++
++            if ($dumpResult->failed()) {
++                $this->error('Error al exportar la base de datos origen con mysqldump. Verifica que mysqldump esté instalado y las credenciales sean correctas.');
++                if (trim($dumpResult->errorOutput()) !== '') {
++                    $this->line(trim($dumpResult->errorOutput()));
++                }
+ 
+-        // Reactivar FK checks
+-        DB::statement('SET FOREIGN_KEY_CHECKS=1;');
++                return false;
++            }
++
++            $stream = fopen($dumpFile, 'rb');
++            if ($stream === false) {
++                $this->error('No se pudo leer el archivo temporal de respaldo.');
++
++                return false;
++            }
++
++            $importCommand = array_merge(['mysql'], $connectionArgs, [$dbDestino]);
++
++            $importResult = Process::forever()->env($env)->input($stream)->run($importCommand);
++
++            if ($importResult->failed()) {
++                $this->error('Error al importar el respaldo en la nueva base de datos con mysql.');
++                if (trim($importResult->errorOutput()) !== '') {
++                    $this->line(trim($importResult->errorOutput()));
++                }
+ 
+-        $this->info("=== PROCESO COMPLETADO ===");
+-        $this->info("Resumen de Promoción:");
+-        $this->info("- Promovidos por regla especial: " . $resultados['excepcion']);
+-        $this->info("- Promovidos al siguiente grado: " . $resultados['regular']);
+-        $this->info("- Sin cambios (Grado Máximo): " . $resultados['sin_cambios']);
++                return false;
++            }
++
++            return true;
++        } finally {
++            if (is_resource($stream)) {
++                fclose($stream);
++            }
++
++            if (is_file($dumpFile)) {
++                @unlink($dumpFile);
++            }
++        }
+     }
+ 
+-    private function promoverEstudiantes()
++    private function promoverEstudiantes(string $connectionName = 'mysql')
+     {
+         $countExcepcion = 0;
+         $countGeneral = 0;
+         $countGraduados = 0; // Contador para los que salen del colegio
+ 
+         // 1. Obtener ID del grado máximo (Asumimos que el ID más alto es el grado 11)
+-        $maxGradoId = DB::table('grados')->max('id');
++        $maxGradoId = DB::connection($connectionName)->table('grados')->max('id');
+ 
+         // 2. Listado de excepciones (Repitentes o Promoción Anticipada)
+         // Clave: usuario_id, Valor: grado_destino
+-        $excepciones = DB::table('usuarios_promovidos')->pluck('grado_destino', 'usuario_id');
++        $excepciones = DB::connection($connectionName)->table('usuarios_promovidos')->pluck('grado_destino', 'usuario_id');
+ 
+         // 3. Todos los estudiantes matriculados (Copia exacta del 2025)
+-        $matriculas = DB::table('usuario_grado')->get();
++        $matriculas = DB::connection($connectionName)->table('usuario_grado')->get();
+ 
+         foreach ($matriculas as $matricula) {
+             $nuevoGrado = null;
+@@ -157,23 +279,23 @@ private function promoverEstudiantes()
+             // --- APLICAR CAMBIOS ---
+             if ($nuevoGrado) {
+                 // Actualizamos el grado
+-                DB::table('usuario_grado')
++                DB::connection($connectionName)->table('usuario_grado')
+                     ->where('id', $matricula->id)
+                     ->update([
+                         'grado_id' => $nuevoGrado,
+-                        'updated_at' => now()
++                        'updated_at' => now(),
+                     ]);
+             } elseif ($esGraduado) {
+                 // ¡AQUÍ ESTÁ LA CORRECCIÓN!
+                 // Si se gradúa, lo sacamos de la tabla de matrículas del 2026
+-                DB::table('usuario_grado')->delete($matricula->id);
++                DB::connection($connectionName)->table('usuario_grado')->delete($matricula->id);
+             }
+         }
+ 
+         return [
+             'excepcion' => $countExcepcion,
+             'regular' => $countGeneral,
+-            'sin_cambios' => $countGraduados // Ahora representa a los eliminados/graduados
++            'sin_cambios' => $countGraduados, // Ahora representa a los eliminados/graduados
+         ];
+     }
+ }
+diff --git a/app/Http/Middleware/SetDatabaseConnection.php b/app/Http/Middleware/SetDatabaseConnection.php
+index f5f6ee3..0a328be 100644
+--- a/app/Http/Middleware/SetDatabaseConnection.php
++++ b/app/Http/Middleware/SetDatabaseConnection.php
+@@ -2,17 +2,22 @@
+ 
+ namespace App\Http\Middleware;
+ 
++use App\Services\SchoolDatabaseManager;
+ use Closure;
+ use Illuminate\Http\Request;
+-use Symfony\Component\HttpFoundation\Response;
+-use Illuminate\Support\Facades\DB;
+-use Illuminate\Support\Facades\Config;
++use Illuminate\Support\Facades\Auth;
+ use Illuminate\Support\Facades\Session;
+-use Illuminate\Support\Facades\Schema;
+-
++use Symfony\Component\HttpFoundation\Response;
+ 
+ class SetDatabaseConnection
+ {
++    private SchoolDatabaseManager $databaseManager;
++
++    public function __construct(?SchoolDatabaseManager $databaseManager = null)
++    {
++        $this->databaseManager = $databaseManager ?? app(SchoolDatabaseManager::class);
++    }
++
+     /**
+      * Handle an incoming request.
+      *
+@@ -20,43 +25,43 @@ class SetDatabaseConnection
+      */
+     public function handle(Request $request, Closure $next): Response
+     {
+-        // 1. Obtener el año deseado (Por defecto el actual + 1 si estamos a fin de año, o manual)
+-        // Intentamos obtener el año de la base de datos configurada en el .env
+-        $defaultDatabase = env('DB_DATABASE', 'sgn' . date('Y')+1);
+-        $defaultYear = date('Y');
+-
+-        if (preg_match('/sgn(\d{4})/', $defaultDatabase, $matches)) {
+-            $defaultYear = $matches[1];
+-        }
++        $connectionName = $this->databaseManager->resolveConnectionName();
+ 
+-        $anio = session()->get('school_year', $defaultYear);
++        // 1. Obtener el año base desde configuración inmutable (compatible con config:cache, CLI, colas y multi-request)
++        $defaultYear = $this->databaseManager->resolveDefaultYear($connectionName);
+ 
++        $anio = $request->hasSession()
++            ? $request->session()->get('school_year', $defaultYear)
++            : Session::get('school_year', $defaultYear);
+ 
++        $anioString = is_scalar($anio) ? (string) $anio : '';
+ 
+-        // Validar que el año sea numérico para evitar inyecciones raras
+-        if (!is_numeric($anio) || strlen($anio) != 4) {
++        // Validar que el año sea numérico de 4 dígitos para evitar inyecciones
++        if (! preg_match('/^\d{4}$/', $anioString)) {
+             abort(400, 'Año escolar inválido');
+         }
+ 
+-        $nombreBaseDatos = 'sgn' . $anio;
++        $nombreBaseDatos = 'sgn'.$anioString;
+ 
+-        // 2. VERIFICACIÓN DINÁMICA (Aquí está la magia)
+-        // Consultamos al esquema de MySQL si esa base de datos existe
+-        // Usamos la conexión por defecto para preguntar esto
+-        $dbExists = DB::connection('mysql')->select("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?", [$nombreBaseDatos]);
++        // 2. Verificación dinámica cacheada con TTL (solo positivos, en store desacoplado de mysql)
++        $dbExists = $this->databaseManager->schemaExists($nombreBaseDatos, $connectionName);
+ 
+-        if (!empty($dbExists)) {
+-            // 3. Si existe, conectamos
+-            Config::set('database.connections.mysql.database', $nombreBaseDatos);
+-            DB::purge('mysql');
+-            DB::reconnect('mysql');
+-        } else {
+-            // Si intentan entrar a un año que no existe (ej: 2028), forzar regreso al año actual
+-            // O mostrar error si ni siquiera la actual existe
+-            if ($anio != $defaultYear) {
+-               Session::put('school_year', $defaultYear);
+-               return redirect()->route('dashboard')->with('error', "El ciclo $anio no está creado todavía.");
++        if ($dbExists) {
++            // 3. Reconectar solo si realmente cambia la BD (y solo reconectar si ya existía conexión activa)
++            $this->databaseManager->switchDatabase($connectionName, $nombreBaseDatos);
++        } elseif ($anioString !== $defaultYear) {
++            // Si intentan entrar a un año que no existe (ej: 2028), forzar regreso al año por defecto
++            if ($request->hasSession()) {
++                $request->session()->put('school_year', $defaultYear);
++            } else {
++                Session::put('school_year', $defaultYear);
+             }
++
++            $targetUrl = Auth::check()
++                ? route('dashboard')
++                : ($request->isMethod('GET') ? $request->fullUrl() : route('login'));
++
++            return redirect()->to($targetUrl)->with('error', "El ciclo $anioString no está creado todavía.");
+         }
+ 
+         return $next($request);
+diff --git a/app/Services/SchoolDatabaseManager.php b/app/Services/SchoolDatabaseManager.php
+new file mode 100644
+index 0000000..21f1dbc
+--- /dev/null
++++ b/app/Services/SchoolDatabaseManager.php
+@@ -0,0 +1,248 @@
++<?php
++
++namespace App\Services;
++
++use Illuminate\Contracts\Cache\Repository as CacheRepository;
++use Illuminate\Database\ConfigurationUrlParser;
++use Illuminate\Support\Facades\Cache;
++use Illuminate\Support\Facades\Config;
++use Illuminate\Support\Facades\DB;
++
++class SchoolDatabaseManager
++{
++    public const SCHEMA_CACHE_PREFIX = 'school_database:schema_exists:';
++
++    public const DEFAULT_SCHEMA_CACHE_TTL_SECONDS = 300;
++
++    /**
++     * Resolve the MySQL-compatible connection name from config.
++     */
++    public function resolveConnectionName(): string
++    {
++        $default = (string) Config::get('database.default', 'mysql');
++        $driver = Config::get("database.connections.{$default}.driver");
++
++        if (in_array($driver, ['mysql', 'mariadb'], true)) {
++            return $default;
++        }
++
++        return 'mysql';
++    }
++
++    /**
++     * Resolve the immutable default school database name from config (compatible with config:cache).
++     */
++    public function resolveDefaultDatabase(?string $connection = null): string
++    {
++        $configured = Config::get('database.default_school_database');
++
++        if (is_string($configured) && $configured !== '') {
++            return $configured;
++        }
++
++        $defaultUrl = Config::get('database.default_school_url');
++
++        if (is_string($defaultUrl) && $defaultUrl !== '') {
++            $parsedUrl = (new ConfigurationUrlParser)->parseConfiguration(['url' => $defaultUrl]);
++
++            if (! empty($parsedUrl['database']) && is_string($parsedUrl['database'])) {
++                return $parsedUrl['database'];
++            }
++        }
++
++        return 'sgn'.((int) date('Y') + 1);
++    }
++
++    /**
++     * Extract the default 4-digit school year from the immutable default database name.
++     */
++    public function resolveDefaultYear(?string $connection = null): string
++    {
++        $defaultDatabase = $this->resolveDefaultDatabase($connection);
++
++        if (preg_match('/sgn(\d{4})/', $defaultDatabase, $matches)) {
++            return $matches[1];
++        }
++
++        return date('Y');
++    }
++
++    /**
++     * Resolve normalized connection parameters (supporting DB_URL as well as discrete keys).
++     *
++     * @return array{host: string, port: string, username: string, password: string, database: string, unix_socket: string}
++     */
++    public function resolveConnectionParameters(?string $connection = null): array
++    {
++        $connection ??= $this->resolveConnectionName();
++        $rawConfig = (array) Config::get("database.connections.{$connection}", []);
++        $parsed = (new ConfigurationUrlParser)->parseConfiguration($rawConfig);
++
++        $hostConfig = $parsed['host'] ?? '127.0.0.1';
++        $host = is_array($hostConfig) ? (string) ($hostConfig[0] ?? '127.0.0.1') : (string) $hostConfig;
++
++        return [
++            'host' => $host !== '' ? $host : '127.0.0.1',
++            'port' => (string) ($parsed['port'] ?? '3306'),
++            'username' => (string) ($parsed['username'] ?? ''),
++            'password' => (string) ($parsed['password'] ?? ''),
++            'database' => (string) ($parsed['database'] ?? ''),
++            'unix_socket' => (string) ($parsed['unix_socket'] ?? ''),
++        ];
++    }
++
++    /**
++     * Check whether a schema exists, caching only positive results with TTL
++     * in a store decoupled from the switchable MySQL connection.
++     */
++    public function schemaExists(string $databaseName, ?string $connection = null): bool
++    {
++        $connection ??= $this->resolveConnectionName();
++        $cache = $this->schemaCacheRepository($connection);
++        $key = $this->schemaCacheKey($databaseName, $connection);
++
++        if ($cache->get($key) === true) {
++            return true;
++        }
++
++        $exists = ! empty(
++            DB::connection($connection)->select(
++                'SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?',
++                [$databaseName]
++            )
++        );
++
++        if ($exists) {
++            $ttl = max(1, (int) Config::get('database.schema_cache_ttl', self::DEFAULT_SCHEMA_CACHE_TTL_SECONDS));
++            $cache->put($key, true, $ttl);
++        }
++
++        return $exists;
++    }
++
++    /**
++     * Invalidate cached schema existence for the given database.
++     */
++    public function forgetSchemaCache(string $databaseName, ?string $connection = null): void
++    {
++        $connection ??= $this->resolveConnectionName();
++
++        $this->schemaCacheRepository($connection)->forget(
++            $this->schemaCacheKey($databaseName, $connection)
++        );
++    }
++
++    /**
++     * Build the cache key for schema existence.
++     */
++    public function schemaCacheKey(string $databaseName, ?string $connection = null): string
++    {
++        $connection ??= $this->resolveConnectionName();
++
++        return self::SCHEMA_CACHE_PREFIX."{$connection}:{$databaseName}";
++    }
++
++    /**
++     * Resolve a cache store that does not rely on the mutable MySQL connection.
++     */
++    public function schemaCacheRepository(?string $connection = null): CacheRepository
++    {
++        $connection ??= $this->resolveConnectionName();
++        $configuredStore = Config::get('database.schema_cache_store');
++
++        if (is_string($configuredStore) && $configuredStore !== '') {
++            return Cache::store($configuredStore);
++        }
++
++        $defaultStore = (string) Config::get('cache.default', 'file');
++        $storeConfig = (array) Config::get("cache.stores.{$defaultStore}", []);
++
++        if ($this->storeUsesConnection($storeConfig, $connection)) {
++            return Cache::store('file');
++        }
++
++        return Cache::store($defaultStore);
++    }
++
++    /**
++     * Switch the target database only if it differs from the configured or active database.
++     * Reconnects only when a connection instance is already active.
++     */
++    public function switchDatabase(string $connection, string $targetDatabase): bool
++    {
++        $configuredDatabase = $this->resolveConnectionParameters($connection)['database'];
++        $activeConnections = DB::getConnections();
++        $hasActiveConnection = isset($activeConnections[$connection]);
++        $activeDatabase = $hasActiveConnection
++            ? $activeConnections[$connection]->getDatabaseName()
++            : null;
++
++        if ($configuredDatabase === $targetDatabase && (! $hasActiveConnection || $activeDatabase === $targetDatabase)) {
++            return false;
++        }
++
++        $this->applyDatabaseConfig($connection, $targetDatabase);
++
++        if ($hasActiveConnection) {
++            DB::purge($connection);
++            DB::reconnect($connection);
++            $this->purgeAffectedDatabaseCacheStores($connection);
++        }
++
++        return true;
++    }
++
++    /**
++     * Update the connection configuration for the target database, hydrating DB_URL if present.
++     */
++    private function applyDatabaseConfig(string $connection, string $targetDatabase): void
++    {
++        $rawConfig = (array) Config::get("database.connections.{$connection}", []);
++
++        if (! empty($rawConfig['url'])) {
++            $parsed = (new ConfigurationUrlParser)->parseConfiguration($rawConfig);
++            $parsed['url'] = null;
++            $parsed['database'] = $targetDatabase;
++            Config::set("database.connections.{$connection}", $parsed);
++
++            return;
++        }
++
++        Config::set("database.connections.{$connection}.database", $targetDatabase);
++    }
++
++    /**
++     * Purge any resolved database cache stores backed by the switched connection
++     * so they do not hold references to a purged/disconnected PDO connection.
++     */
++    private function purgeAffectedDatabaseCacheStores(string $connection): void
++    {
++        $stores = (array) Config::get('cache.stores', []);
++
++        foreach ($stores as $storeName => $storeConfig) {
++            if (is_array($storeConfig) && $this->storeUsesConnection($storeConfig, $connection)) {
++                Cache::purge((string) $storeName);
++            }
++        }
++    }
++
++    /**
++     * Determine whether a cache store configuration depends on the given DB connection.
++     *
++     * @param  array<string, mixed>  $storeConfig
++     */
++    private function storeUsesConnection(array $storeConfig, string $connection): bool
++    {
++        if (($storeConfig['driver'] ?? null) !== 'database') {
++            return false;
++        }
++
++        $storeConnection = $storeConfig['connection'] ?? null;
++
++        if ($storeConnection === null || $storeConnection === '') {
++            return (string) Config::get('database.default', 'mysql') === $connection;
++        }
++
++        return $storeConnection === $connection;
++    }
++}
+diff --git a/config/database.php b/config/database.php
+index 125949e..8fd5598 100644
+--- a/config/database.php
++++ b/config/database.php
+@@ -18,6 +18,25 @@
+ 
+     'default' => env('DB_CONNECTION', 'sqlite'),
+ 
++    /*
++    |--------------------------------------------------------------------------
++    | School Cycle Database Settings
++    |--------------------------------------------------------------------------
++    |
++    | Immutable configuration keys used to resolve the base school cycle
++    | database and schema existence cache safely with config:cache, CLI,
++    | queues, and multi-request processes.
++    |
++    */
++
++    'default_school_database' => env('DB_DATABASE'),
++
++    'default_school_url' => env('DB_URL'),
++
++    'schema_cache_store' => env('DB_SCHEMA_CACHE_STORE'),
++
++    'schema_cache_ttl' => (int) env('DB_SCHEMA_CACHE_TTL', 300),
++
+     /*
+     |--------------------------------------------------------------------------
+     | Database Connections
+diff --git a/tests/Unit/Console/CrearNuevoCicloTest.php b/tests/Unit/Console/CrearNuevoCicloTest.php
+new file mode 100644
+index 0000000..e03a9d6
+--- /dev/null
++++ b/tests/Unit/Console/CrearNuevoCicloTest.php
+@@ -0,0 +1,330 @@
++<?php
++
++namespace Tests\Unit\Console;
++
++use App\Services\SchoolDatabaseManager;
++use Illuminate\Process\PendingProcess;
++use Illuminate\Support\Collection;
++use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\Cache;
++use Illuminate\Support\Facades\Config;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Process;
++use RuntimeException;
++use Tests\TestCase;
++
++class CrearNuevoCicloTest extends TestCase
++{
++    private FakeCicloDbManager $fakeDb;
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++
++        Config::set('cache.default', 'array');
++        Config::set('database.default', 'mysql');
++        Config::set('database.default_school_database', 'sgn2026');
++        Config::set('database.schema_cache_store', 'array');
++        Config::set('database.connections.mysql.host', '127.0.0.1');
++        Config::set('database.connections.mysql.port', '3306');
++        Config::set('database.connections.mysql.database', 'sgn2026');
++        Config::set('database.connections.mysql.username', 'root');
++        Config::set('database.connections.mysql.password', 'p@ss%"word$1');
++        Config::set('database.connections.mysql.url', null);
++
++        Cache::store('array')->flush();
++
++        $this->fakeDb = new FakeCicloDbManager(['sgn2026']);
++        DB::swap($this->fakeDb);
++    }
++
++    public function test_rejects_invalid_year_and_existing_schema(): void
++    {
++        Process::fake();
++
++        $this->assertSame(1, Artisan::call('app:crear-nuevo-ciclo', ['year' => 'abc']));
++        $this->assertSame(1, Artisan::call('app:crear-nuevo-ciclo', ['year' => '2026']));
++
++        Process::assertNothingRan();
++        $this->assertEmpty($this->fakeDb->statements);
++    }
++
++    public function test_drops_database_and_aborts_when_mysqldump_fails(): void
++    {
++        Process::fake(function (PendingProcess $process) {
++            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysqldump') {
++                return Process::result(output: '', errorOutput: 'mysqldump failed', exitCode: 2);
++            }
++
++            return Process::result(output: '', exitCode: 0);
++        });
++
++        $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
++
++        $this->assertSame(1, $exitCode);
++        $this->assertContains('CREATE DATABASE `sgn2027` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci', $this->fakeDb->statements);
++        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++
++        Process::assertRan(fn (PendingProcess $process): bool => is_array($process->command) && $process->command[0] === 'mysqldump');
++        Process::assertNotRan(fn (PendingProcess $process): bool => is_array($process->command) && $process->command[0] === 'mysql');
++    }
++
++    public function test_drops_database_and_aborts_when_mysql_import_fails(): void
++    {
++        Process::fake(function (PendingProcess $process) {
++            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysql') {
++                return Process::result(output: '', errorOutput: 'import failed', exitCode: 1);
++            }
++
++            return Process::result(output: '', exitCode: 0);
++        });
++
++        $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
++
++        $this->assertSame(1, $exitCode);
++        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++    }
++
++    public function test_clones_with_mysql_pwd_env_restores_connection_and_invalidates_cache_only_after_completion(): void
++    {
++        Process::fake(fn () => Process::result(output: '', exitCode: 0));
++
++        $this->fakeDb->existingTables = ['notas'];
++
++        $manager = new SchoolDatabaseManager;
++        $cacheKey = $manager->schemaCacheKey('sgn2027', 'mysql');
++        Cache::store('array')->put($cacheKey, true, 300);
++
++        $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
++
++        $this->assertSame(0, $exitCode);
++
++        // Password passed via MYSQL_PWD env, never exposed in command argv
++        Process::assertRan(function (PendingProcess $process): bool {
++            if (! is_array($process->command) || $process->command[0] !== 'mysqldump') {
++                return false;
++            }
++            $joined = implode(' ', $process->command);
++
++            return ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1'
++                && ! str_contains($joined, 'p@ss')
++                && ! str_contains($joined, '--password');
++        });
++
++        Process::assertRan(function (PendingProcess $process): bool {
++            if (! is_array($process->command) || $process->command[0] !== 'mysql') {
++                return false;
++            }
++            $joined = implode(' ', $process->command);
++
++            return ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1'
++                && ! str_contains($joined, 'p@ss')
++                && ! str_contains($joined, '--password');
++        });
++
++        // Connection restored back to origin and FK checks re-enabled
++        $this->assertSame(['notas'], $this->fakeDb->truncatedTables);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
++        $this->assertContains('SET FOREIGN_KEY_CHECKS=0;', $this->fakeDb->statements);
++        $this->assertContains('SET FOREIGN_KEY_CHECKS=1;', $this->fakeDb->statements);
++
++        // Schema cache invalidated after full completion
++        $this->assertNull(Cache::store('array')->get($cacheKey));
++    }
++
++    public function test_restores_origin_connection_in_finally_even_when_cleanup_and_fk_restore_throw(): void
++    {
++        Process::fake(fn () => Process::result(output: '', exitCode: 0));
++
++        $this->fakeDb->existingTables = ['notas'];
++        $this->fakeDb->throwOnTruncate = true;
++        $this->fakeDb->throwOnFkEnable = true;
++
++        $manager = new SchoolDatabaseManager;
++        $cacheKey = $manager->schemaCacheKey('sgn2027', 'mysql');
++        Cache::store('array')->put($cacheKey, true, 300);
++
++        $caught = false;
++        try {
++            Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
++        } catch (RuntimeException $e) {
++            $caught = ($e->getMessage() === 'truncate failed');
++        }
++
++        $this->assertTrue($caught, 'Original truncate exception must propagate without being masked by FK restore error');
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
++        // Cache must NOT have been invalidated because the process did not finish cleanly
++        $this->assertTrue(Cache::store('array')->get($cacheKey));
++    }
++
++    public function test_restores_origin_config_when_reconnect_to_destination_fails(): void
++    {
++        Process::fake(fn () => Process::result(output: '', exitCode: 0));
++
++        $this->fakeDb->failReconnectTo = 'sgn2027';
++
++        $caught = false;
++        try {
++            Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
++        } catch (RuntimeException $e) {
++            $caught = ($e->getMessage() === 'reconnect failed');
++        }
++
++        $this->assertTrue($caught);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++    }
++}
++
++class FakeCicloSchemaBuilder
++{
++    public function __construct(
++        private FakeCicloDbManager $manager
++    ) {}
++
++    public function hasTable(string $table): bool
++    {
++        return in_array($table, $this->manager->existingTables, true);
++    }
++}
++
++class FakeCicloQueryBuilder
++{
++    public function __construct(
++        private string $table,
++        private FakeCicloDbManager $manager
++    ) {}
++
++    public function truncate(): void
++    {
++        if ($this->manager->throwOnTruncate) {
++            throw new RuntimeException('truncate failed');
++        }
++        $this->manager->truncatedTables[] = $this->table;
++    }
++
++    public function max(string $column): int
++    {
++        return 11;
++    }
++
++    public function pluck(string $column, ?string $key = null): Collection
++    {
++        return collect([]);
++    }
++
++    public function get(): Collection
++    {
++        return collect([]);
++    }
++}
++
++class FakeCicloConnection
++{
++    public function __construct(
++        private string $database,
++        private FakeCicloDbManager $manager
++    ) {}
++
++    public function getDatabaseName(): string
++    {
++        return $this->database;
++    }
++
++    public function getSchemaBuilder(): FakeCicloSchemaBuilder
++    {
++        return new FakeCicloSchemaBuilder($this->manager);
++    }
++
++    public function select(string $query, array $bindings = []): array
++    {
++        $schema = $bindings[0] ?? '';
++
++        return in_array($schema, $this->manager->existingSchemas, true)
++            ? [(object) ['SCHEMA_NAME' => $schema]]
++            : [];
++    }
++
++    public function statement(string $sql): bool
++    {
++        $this->manager->statements[] = $sql;
++
++        if ($sql === 'SET FOREIGN_KEY_CHECKS=1;' && $this->manager->throwOnFkEnable) {
++            throw new RuntimeException('lost connection during FK restore');
++        }
++
++        return true;
++    }
++
++    public function table(string $table): FakeCicloQueryBuilder
++    {
++        return new FakeCicloQueryBuilder($table, $this->manager);
++    }
++}
++
++class FakeCicloDbManager
++{
++    /** @var array<int, string> */
++    public array $statements = [];
++
++    /** @var array<int, string> */
++    public array $truncatedTables = [];
++
++    /** @var array<int, string> */
++    public array $existingTables = [];
++
++    public bool $throwOnTruncate = false;
++
++    public bool $throwOnFkEnable = false;
++
++    public ?string $failReconnectTo = null;
++
++    /** @var array<string, FakeCicloConnection> */
++    private array $connections = [];
++
++    /**
++     * @param  array<int, string>  $existingSchemas
++     */
++    public function __construct(
++        public array $existingSchemas
++    ) {}
++
++    public function connection(?string $name = null): FakeCicloConnection
++    {
++        $name ??= (string) Config::get('database.default', 'mysql');
++
++        if (! isset($this->connections[$name])) {
++            $db = (string) Config::get("database.connections.{$name}.database", '');
++            $this->connections[$name] = new FakeCicloConnection($db, $this);
++        }
++
++        return $this->connections[$name];
++    }
++
++    public function getConnections(): array
++    {
++        return $this->connections;
++    }
++
++    public function purge(?string $name = null): void
++    {
++        $name ??= (string) Config::get('database.default', 'mysql');
++        unset($this->connections[$name]);
++    }
++
++    public function reconnect(?string $name = null): FakeCicloConnection
++    {
++        $name ??= (string) Config::get('database.default', 'mysql');
++        unset($this->connections[$name]);
++
++        $targetDb = (string) Config::get("database.connections.{$name}.database", '');
++        if ($this->failReconnectTo !== null && $targetDb === $this->failReconnectTo) {
++            throw new RuntimeException('reconnect failed');
++        }
++
++        return $this->connection($name);
++    }
++}
+diff --git a/tests/Unit/Database/SetDatabaseConnectionTest.php b/tests/Unit/Database/SetDatabaseConnectionTest.php
+new file mode 100644
+index 0000000..1c96488
+--- /dev/null
++++ b/tests/Unit/Database/SetDatabaseConnectionTest.php
+@@ -0,0 +1,328 @@
++<?php
++
++namespace Tests\Unit\Database;
++
++use App\Http\Middleware\SetDatabaseConnection;
++use App\Services\SchoolDatabaseManager;
++use Illuminate\Http\Request;
++use Illuminate\Http\Response;
++use Illuminate\Support\Facades\Auth;
++use Illuminate\Support\Facades\Cache;
++use Illuminate\Support\Facades\Config;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Session;
++use ReflectionProperty;
++use Symfony\Component\HttpKernel\Exception\HttpException;
++use Tests\TestCase;
++
++class SetDatabaseConnectionTest extends TestCase
++{
++    private FakeSchoolDbManager $fakeDb;
++
++    protected function setUp(): void
++    {
++        parent::setUp();
++
++        Config::set('cache.default', 'array');
++        Config::set('session.driver', 'array');
++        Config::set('database.default', 'mysql');
++        Config::set('database.default_school_database', 'sgn2026');
++        Config::set('database.default_school_url', null);
++        Config::set('database.schema_cache_store', 'array');
++        Config::set('database.schema_cache_ttl', 300);
++        Config::set('database.connections.mysql.database', 'sgn2026');
++        Config::set('database.connections.mysql.url', null);
++
++        Cache::store('array')->flush();
++        Session::flush();
++
++        $this->fakeDb = new FakeSchoolDbManager(['sgn2026', 'sgn2025', 'sgn2024']);
++        DB::swap($this->fakeDb);
++    }
++
++    public function test_caches_positive_schema_existence_and_avoids_redundant_reconnects(): void
++    {
++        $middleware = new SetDatabaseConnection(new SchoolDatabaseManager);
++        $next = static fn (Request $req): Response => new Response('ok', 200);
++
++        // First request: cache miss -> 1 INFORMATION_SCHEMA query, 0 purge/reconnect because DB matches
++        $response1 = $middleware->handle(Request::create('/dashboard'), $next);
++        $this->assertSame(200, $response1->getStatusCode());
++        $this->assertSame(1, $this->fakeDb->selectCalls);
++        $this->assertSame(0, $this->fakeDb->purgeCalls);
++        $this->assertSame(0, $this->fakeDb->reconnectCalls);
++
++        // Second request: cache hit -> 0 extra queries, 0 purge/reconnect
++        $response2 = $middleware->handle(Request::create('/dashboard'), $next);
++        $this->assertSame(200, $response2->getStatusCode());
++        $this->assertSame(1, $this->fakeDb->selectCalls);
++        $this->assertSame(0, $this->fakeDb->purgeCalls);
++        $this->assertSame(0, $this->fakeDb->reconnectCalls);
++    }
++
++    public function test_does_not_cache_negative_schema_results(): void
++    {
++        $manager = new SchoolDatabaseManager;
++
++        $this->assertFalse($manager->schemaExists('sgn2099', 'mysql'));
++        $this->assertSame(1, $this->fakeDb->selectCalls);
++
++        // Once the schema is created (even manually outside Artisan), it is recognized immediately
++        $this->fakeDb->addSchema('sgn2099');
++        $this->assertTrue($manager->schemaExists('sgn2099', 'mysql'));
++        $this->assertSame(2, $this->fakeDb->selectCalls);
++
++        // Positive result is now cached
++        $this->assertTrue($manager->schemaExists('sgn2099', 'mysql'));
++        $this->assertSame(2, $this->fakeDb->selectCalls);
++    }
++
++    public function test_consecutive_requests_preserve_immutable_default_year(): void
++    {
++        $middleware = new SetDatabaseConnection(new SchoolDatabaseManager);
++        $next = static fn (Request $req): Response => new Response('ok', 200);
++
++        // Request 1 switches to 2024 (mutating database.connections.mysql.database)
++        Session::put('school_year', '2024');
++        $response1 = $middleware->handle(Request::create('/dashboard'), $next);
++        $this->assertSame(200, $response1->getStatusCode());
++        $this->assertSame('sgn2024', Config::get('database.connections.mysql.database'));
++
++        // Request 2 has no school_year in session -> must return to immutable default sgn2026, NOT sgn2024
++        Session::forget('school_year');
++        $response2 = $middleware->handle(Request::create('/dashboard'), $next);
++        $this->assertSame(200, $response2->getStatusCode());
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++    }
++
++    public function test_lazy_config_update_without_eager_reconnect_when_no_active_connection_exists(): void
++    {
++        $manager = new SchoolDatabaseManager;
++
++        // Pre-warm schema cache so DB::connection() is never opened
++        Cache::store('array')->put($manager->schemaCacheKey('sgn2025', 'mysql'), true, 300);
++
++        $middleware = new SetDatabaseConnection($manager);
++        Session::put('school_year', '2025');
++
++        $response = $middleware->handle(
++            Request::create('/dashboard'),
++            static fn (): Response => new Response('ok', 200)
++        );
++
++        $this->assertSame(200, $response->getStatusCode());
++        $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
++        $this->assertSame(0, $this->fakeDb->purgeCalls);
++        $this->assertSame(0, $this->fakeDb->reconnectCalls);
++    }
++
++    public function test_purges_and_reconnects_once_when_active_connection_changes_database(): void
++    {
++        $manager = new SchoolDatabaseManager;
++        $middleware = new SetDatabaseConnection($manager);
++        $next = static fn (): Response => new Response('ok', 200);
++
++        // Simulate an already-active connection on sgn2026
++        $this->fakeDb->connection('mysql');
++
++        Session::put('school_year', '2025');
++        $middleware->handle(Request::create('/dashboard'), $next);
++
++        $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
++        $this->assertSame('sgn2025', $this->fakeDb->connection('mysql')->getDatabaseName());
++        $this->assertSame(1, $this->fakeDb->purgeCalls);
++        $this->assertSame(1, $this->fakeDb->reconnectCalls);
++
++        // Subsequent request on same DB triggers no additional purge/reconnect
++        $middleware->handle(Request::create('/dashboard'), $next);
++        $this->assertSame(1, $this->fakeDb->purgeCalls);
++        $this->assertSame(1, $this->fakeDb->reconnectCalls);
++    }
++
++    public function test_decouples_schema_cache_store_from_mysql_database_store_and_purges_stale_database_store(): void
++    {
++        Config::set('database.schema_cache_store', null);
++        Config::set('cache.default', 'database');
++        Config::set('cache.stores.database.connection', null);
++
++        $manager = new SchoolDatabaseManager;
++
++        // Must NOT use DatabaseStore when cache.default=database uses the same mysql connection
++        $repo = $manager->schemaCacheRepository('mysql');
++        $this->assertNotInstanceOf(\Illuminate\Cache\DatabaseStore::class, $repo->getStore());
++
++        // Simulate a resolved 'database' cache store present in CacheManager before switching DB
++        $cacheManager = Cache::getFacadeRoot();
++        $storesProp = new ReflectionProperty($cacheManager, 'stores');
++        $storesProp->setAccessible(true);
++        $stores = $storesProp->getValue($cacheManager);
++        $stores['database'] = Cache::store('array');
++        $storesProp->setValue($cacheManager, $stores);
++
++        $this->fakeDb->connection('mysql');
++        $manager->switchDatabase('mysql', 'sgn2025');
++
++        $storesAfter = $storesProp->getValue($cacheManager);
++        $this->assertArrayNotHasKey('database', $storesAfter);
++    }
++
++    public function test_invalid_school_year_aborts_with_400(): void
++    {
++        $middleware = new SetDatabaseConnection(new SchoolDatabaseManager);
++        Session::put('school_year', '20.5');
++
++        $this->expectException(HttpException::class);
++        try {
++            $middleware->handle(Request::create('/dashboard'), static fn (): Response => new Response('ok'));
++        } catch (HttpException $e) {
++            $this->assertSame(400, $e->getStatusCode());
++            throw $e;
++        }
++    }
++
++    public function test_non_existent_year_resets_session_and_redirects_appropriately_for_auth_and_guest(): void
++    {
++        $middleware = new SetDatabaseConnection(new SchoolDatabaseManager);
++        $next = static fn (): Response => new Response('ok', 200);
++
++        // Authenticated user -> redirect to dashboard
++        Auth::shouldReceive('check')->once()->andReturn(true);
++        Session::put('school_year', '2099');
++        $authResponse = $middleware->handle(Request::create('/materias', 'GET'), $next);
++        $this->assertSame(302, $authResponse->getStatusCode());
++        $this->assertSame(route('dashboard'), $authResponse->headers->get('Location'));
++        $this->assertSame('2026', Session::get('school_year'));
++
++        // Guest on public GET route -> redirect to current URL (avoiding dashboard -> login double hop)
++        Auth::shouldReceive('check')->once()->andReturn(false);
++        Session::put('school_year', '2099');
++        $guestGetResponse = $middleware->handle(Request::create('http://localhost/login', 'GET'), $next);
++        $this->assertSame(302, $guestGetResponse->getStatusCode());
++        $this->assertSame('http://localhost/login', $guestGetResponse->headers->get('Location'));
++        $this->assertSame('2026', Session::get('school_year'));
++
++        // Guest on public POST route -> redirect to login
++        Auth::shouldReceive('check')->once()->andReturn(false);
++        Session::put('school_year', '2099');
++        $guestPostResponse = $middleware->handle(Request::create('http://localhost/login', 'POST'), $next);
++        $this->assertSame(302, $guestPostResponse->getStatusCode());
++        $this->assertSame(route('login'), $guestPostResponse->headers->get('Location'));
++        $this->assertSame('2026', Session::get('school_year'));
++    }
++
++    public function test_supports_db_url_mariadb_and_next_year_fallback_without_env_calls(): void
++    {
++        // Fallback when default_school_database and default_school_url are unset (must NOT fall back to 'laravel')
++        Config::set('database.default_school_database', null);
++        Config::set('database.default_school_url', null);
++        $manager = new SchoolDatabaseManager;
++        $expectedFallbackYear = (string) ((int) date('Y') + 1);
++        $this->assertSame('sgn'.$expectedFallbackYear, $manager->resolveDefaultDatabase());
++        $this->assertSame($expectedFallbackYear, $manager->resolveDefaultYear());
++
++        // DB_URL support for default year and switching DB (hydrates credentials & clears url)
++        Config::set('database.default_school_url', 'mysql://dbuser:s3cr3t@10.0.0.5:3307/sgn2026');
++        Config::set('database.connections.mysql.url', 'mysql://dbuser:s3cr3t@10.0.0.5:3307/sgn2026');
++        $this->assertSame('sgn2026', $manager->resolveDefaultDatabase());
++        $this->assertSame('2026', $manager->resolveDefaultYear());
++
++        $manager->switchDatabase('mysql', 'sgn2025');
++        $this->assertNull(Config::get('database.connections.mysql.url'));
++        $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
++        $this->assertSame('10.0.0.5', Config::get('database.connections.mysql.host'));
++        $this->assertSame(3307, Config::get('database.connections.mysql.port'));
++        $this->assertSame('dbuser', Config::get('database.connections.mysql.username'));
++        $this->assertSame('s3cr3t', Config::get('database.connections.mysql.password'));
++
++        // mariadb connection support
++        Config::set('database.default', 'mariadb');
++        $this->assertSame('mariadb', $manager->resolveConnectionName());
++
++        // Verify zero global env() calls in middleware, service, and command (config:cache compatibility)
++        foreach ([
++            app_path('Http/Middleware/SetDatabaseConnection.php'),
++            app_path('Services/SchoolDatabaseManager.php'),
++            app_path('Console/Commands/CrearNuevoCiclo.php'),
++        ] as $path) {
++            $this->assertSame(0, preg_match('/(?<!->|::)\benv\s*\(/', (string) file_get_contents($path)), "Unexpected env() in {$path}");
++        }
++    }
++}
++
++class FakeSchoolConnection
++{
++    public function __construct(
++        private string $database,
++        private array &$existingSchemas,
++        private int &$selectCalls
++    ) {}
++
++    public function getDatabaseName(): string
++    {
++        return $this->database;
++    }
++
++    public function select(string $query, array $bindings = []): array
++    {
++        $this->selectCalls++;
++        $schema = $bindings[0] ?? '';
++
++        return in_array($schema, $this->existingSchemas, true)
++            ? [(object) ['SCHEMA_NAME' => $schema]]
++            : [];
++    }
++}
++
++class FakeSchoolDbManager
++{
++    public int $selectCalls = 0;
++
++    public int $purgeCalls = 0;
++
++    public int $reconnectCalls = 0;
++
++    /** @var array<string, FakeSchoolConnection> */
++    private array $connections = [];
++
++    public function __construct(
++        private array $existingSchemas
++    ) {}
++
++    public function connection(?string $name = null): FakeSchoolConnection
++    {
++        $name ??= (string) Config::get('database.default', 'mysql');
++
++        if (! isset($this->connections[$name])) {
++            $db = (string) Config::get("database.connections.{$name}.database", '');
++            $this->connections[$name] = new FakeSchoolConnection($db, $this->existingSchemas, $this->selectCalls);
++        }
++
++        return $this->connections[$name];
++    }
++
++    public function getConnections(): array
++    {
++        return $this->connections;
++    }
++
++    public function purge(?string $name = null): void
++    {
++        $name ??= (string) Config::get('database.default', 'mysql');
++        $this->purgeCalls++;
++        unset($this->connections[$name]);
++    }
++
++    public function reconnect(?string $name = null): FakeSchoolConnection
++    {
++        $name ??= (string) Config::get('database.default', 'mysql');
++        $this->reconnectCalls++;
++        unset($this->connections[$name]);
++
++        return $this->connection($name);
++    }
++
++    public function addSchema(string $schema): void
++    {
++        $this->existingSchemas[] = $schema;
++    }
++}

@@ -1,0 +1,171 @@
+diff --git a/app/Http/Controllers/estudiantes/boletinesController.php b/app/Http/Controllers/estudiantes/boletinesController.php
+index f66810c..94e4bc0 100644
+--- a/app/Http/Controllers/estudiantes/boletinesController.php
++++ b/app/Http/Controllers/estudiantes/boletinesController.php
+@@ -10,7 +10,7 @@
+ use App\Models\NotaFinalMateria;
+ use App\Models\NotaFinalCompetencia;
+ use App\Models\Periodo;
+-use Illuminate\Support\Facades\DB;
++use Illuminate\Database\QueryException;
+ use App\Models\ComentarioEstudiantePeriodo;
+ class boletinesController extends Controller
+ {
+@@ -64,19 +64,24 @@ public function getPeriodo()
+ 
+     private function getComments($periodo)
+     {
+-        $DByear = session()->get('school_year');
+-        $comentariosDB = DB::table('information_schema.tables')
+-        ->where('table_schema', 'sgn'.$DByear)
+-        ->where('table_name', 'comentarios_estudiante_periodo')
+-        ->first();
+-        if($comentariosDB){
+-            $comentarios = ComentarioEstudiantePeriodo::select('comentario')
+-            ->where('estudiante_id', $this->estudianteID)
+-            ->where('periodo_id', $periodo)
+-            ->first();
+-            return $comentarios;
+-        }else{
+-            return null;
++        try {
++            return ComentarioEstudiantePeriodo::select('comentario')
++                ->where('estudiante_id', $this->estudianteID)
++                ->where('periodo_id', $periodo)
++                ->first();
++        } catch (QueryException $e) {
++            $sqlState = $e->errorInfo[0] ?? (string) $e->getCode();
++
++            // 42S02: MySQL/MariaDB, 42P01: PostgreSQL, HY000 "no such table": SQLite
++            $isMissingTable = $sqlState === '42S02'
++                || $sqlState === '42P01'
++                || ($sqlState === 'HY000' && str_contains($e->getMessage(), 'no such table'));
++
++            if ($isMissingTable) {
++                return null;
++            }
++
++            throw $e;
+         }
+     }
+ 
+diff --git a/tests/Unit/BoletinesControllerCommentsTest.php b/tests/Unit/BoletinesControllerCommentsTest.php
+new file mode 100644
+index 0000000..18684a1
+--- /dev/null
++++ b/tests/Unit/BoletinesControllerCommentsTest.php
+@@ -0,0 +1,114 @@
++<?php
++
++use App\Http\Controllers\estudiantes\boletinesController;
++use Illuminate\Database\Capsule\Manager as Capsule;
++use Illuminate\Database\QueryException;
++use Illuminate\Database\Schema\Blueprint;
++
++function invokeGetComments(boletinesController $controller, int $periodo)
++{
++    $method = new ReflectionMethod($controller, 'getComments');
++    $method->setAccessible(true);
++
++    return $method->invoke($controller, $periodo);
++}
++
++beforeEach(function () {
++    $this->capsule = new Capsule;
++    $this->capsule->addConnection([
++        'driver' => 'sqlite',
++        'database' => ':memory:',
++        'prefix' => '',
++    ]);
++    $this->capsule->setAsGlobal();
++    $this->capsule->bootEloquent();
++});
++
++test('getComments devuelve el comentario cuando la tabla existe', function () {
++    $this->capsule->schema()->create('comentarios_estudiante_periodo', function (Blueprint $table) {
++        $table->id();
++        $table->unsignedBigInteger('estudiante_id');
++        $table->unsignedBigInteger('periodo_id');
++        $table->text('comentario');
++        $table->timestamps();
++    });
++
++    $this->capsule->table('comentarios_estudiante_periodo')->insert([
++        'estudiante_id' => 10,
++        'periodo_id' => 2,
++        'comentario' => 'Excelente desempeño en el periodo.',
++    ]);
++
++    $controller = new boletinesController;
++    $controller->estudianteID = 10;
++
++    $result = invokeGetComments($controller, 2);
++
++    expect($result)->not->toBeNull()
++        ->and($result->comentario)->toBe('Excelente desempeño en el periodo.');
++});
++
++test('getComments devuelve null cuando la tabla no existe (SQLite HY000 no such table)', function () {
++    $controller = new boletinesController;
++    $controller->estudianteID = 10;
++
++    $result = invokeGetComments($controller, 2);
++
++    expect($result)->toBeNull();
++});
++
++test('getComments devuelve null ante QueryException con SQLSTATE 42S02', function () {
++    $this->capsule->schema()->create('comentarios_estudiante_periodo', function (Blueprint $table) {
++        $table->id();
++        $table->unsignedBigInteger('estudiante_id');
++        $table->unsignedBigInteger('periodo_id');
++        $table->text('comentario');
++    });
++
++    $pdoException = new PDOException('Base table or view not found', 0);
++    $pdoException->errorInfo = ['42S02', 1146, "Table 'sgn2024.comentarios_estudiante_periodo' doesn't exist"];
++
++    $queryException = new QueryException(
++        'mysql',
++        'select `comentario` from `comentarios_estudiante_periodo`',
++        [],
++        $pdoException
++    );
++
++    $this->capsule->getConnection()->beforeExecuting(function () use ($queryException) {
++        throw $queryException;
++    });
++
++    $controller = new boletinesController;
++    $controller->estudianteID = 10;
++
++    expect(invokeGetComments($controller, 2))->toBeNull();
++});
++
++test('getComments relanza cualquier otro QueryException', function () {
++    $this->capsule->schema()->create('comentarios_estudiante_periodo', function (Blueprint $table) {
++        $table->id();
++        $table->unsignedBigInteger('estudiante_id');
++        $table->unsignedBigInteger('periodo_id');
++        $table->text('comentario');
++    });
++
++    $pdoException = new PDOException('Access denied for user', 0);
++    $pdoException->errorInfo = ['28000', 1045, 'Access denied for user'];
++
++    $queryException = new QueryException(
++        'mysql',
++        'select `comentario` from `comentarios_estudiante_periodo`',
++        [],
++        $pdoException
++    );
++
++    $this->capsule->getConnection()->beforeExecuting(function () use ($queryException) {
++        throw $queryException;
++    });
++
++    $controller = new boletinesController;
++    $controller->estudianteID = 10;
++
++    expect(fn () => invokeGetComments($controller, 2))->toThrow(QueryException::class);
++});
