@@ -1,10 +1,12 @@
 <?php
 
+// Ubicado intencionalmente en tests/Unit/ (convencion del repo en 0.3/A7/A8/A9)
+// para evitar el RefreshDatabase global que tests/Pest.php aplica a tests/Feature/.
+
 use App\Http\Controllers\notasActividadesController;
 use App\Livewire\Pages\Estudiantes\Boletin;
 use App\Models\Usuario;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
-use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -52,10 +54,6 @@ function a10CrearUsuario(string $nombre, string $apellido, int $nuip): Usuario
         'password_hash' => 'secret',
     ]);
 }
-
-afterEach(function () {
-    Carbon::setTestNow();
-});
 
 test('getNotasEstudiantes carga notas en una sola consulta y maneja notas faltantes, observaciones y retirados', function () {
     setupA10SqliteSchema();
@@ -559,7 +557,6 @@ test('Boletin::setNotas evita las 3 consultas masivas cuando el estudiante no ti
 
 test('Livewire Boletin renderiza materias, notas, recuperaciones y competencias con cargas masivas', function () {
     setupA10SqliteSchema();
-    Carbon::setTestNow(Carbon::create(2026, 11, 15, 10, 0, 0));
 
     Role::create(['name' => 'profesor', 'guard_name' => 'web']);
     Role::create(['name' => 'estudiante', 'guard_name' => 'web']);
@@ -579,10 +576,14 @@ test('Livewire Boletin renderiza materias, notas, recuperaciones y competencias 
         'grupo_id' => $grupoId,
     ]);
 
-    $p1 = DB::table('periodos')->insertGetId([
-        'periodo' => 'Primero',
-        'fecha_inicio' => '2026-01-01',
-        'fecha_fin' => '2026-12-31',
+    // Boletin::Periodos() usa date('Y') y asigna periodoId = 4 cuando school_year != date('Y').
+    // Usar id = 4 con school_year = '1999' garantiza determinismo en cualquier fecha del calendario.
+    $p4 = 4;
+    DB::table('periodos')->insert([
+        'id' => $p4,
+        'periodo' => 'Cuarto',
+        'fecha_inicio' => '1999-10-01',
+        'fecha_fin' => '1999-12-31',
     ]);
 
     $bmMath = DB::table('base_materia')->insertGetId(['nombre_materia' => 'ENGLISH']);
@@ -608,21 +609,21 @@ test('Livewire Boletin renderiza materias, notas, recuperaciones y competencias 
         'descripcion' => 'Domina gramatica basica',
         'porcentaje' => 50,
         'profesor_id' => $director->id,
-        'periodo_id' => $p1,
+        'periodo_id' => $p4,
     ]);
 
     DB::table('notas_finales_materias')->insert([
-        ['estudiante_id' => $estudiante->id, 'materia_id' => $matMath, 'periodo_id' => $p1, 'nota_final' => 7.5],
-        ['estudiante_id' => $estudiante->id, 'materia_id' => $matBehav, 'periodo_id' => $p1, 'nota_final' => 9.0],
+        ['estudiante_id' => $estudiante->id, 'materia_id' => $matMath, 'periodo_id' => $p4, 'nota_final' => 7.5],
+        ['estudiante_id' => $estudiante->id, 'materia_id' => $matBehav, 'periodo_id' => $p4, 'nota_final' => 9.0],
     ]);
     DB::table('notas_recuperaciones')->insert([
-        ['estudiante_id' => $estudiante->id, 'materia_id' => $matMath, 'periodo_id' => $p1, 'nota_final' => 8.25],
+        ['estudiante_id' => $estudiante->id, 'materia_id' => $matMath, 'periodo_id' => $p4, 'nota_final' => 8.25],
     ]);
     DB::table('notas_finales_competencias')->insert([
         ['estudiante_id' => $estudiante->id, 'materia_id' => $matMath, 'competencia_id' => $comp1, 'nota_final' => 4.25],
     ]);
 
-    session(['school_year' => '2026']);
+    session(['school_year' => '1999']);
     Auth::login($estudiante);
 
     DB::flushQueryLog();
