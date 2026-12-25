@@ -7,6 +7,10 @@ use Illuminate\Database\ConfigurationUrlParser;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use InvalidArgumentException;
+use RuntimeException;
+use Spatie\Permission\PermissionRegistrar;
+use Throwable;
 
 class SchoolDatabaseManager
 {
@@ -162,6 +166,147 @@ class SchoolDatabaseManager
         }
 
         return Cache::store($defaultStore);
+    }
+
+    /**
+     * Determine whether the given (or default) connection uses a MySQL/MariaDB school driver.
+     */
+    public function isSchoolConnection(?string $connection = null): bool
+    {
+        $targetConnection = ($connection !== null && $connection !== '')
+            ? $connection
+            : (string) Config::get('database.default', 'mysql');
+
+        $driver = Config::get("database.connections.{$targetConnection}.driver");
+
+        return in_array($driver, ['mysql', 'mariadb'], true);
+    }
+
+    /**
+     * Resolve the currently active or configured database name for the given connection.
+     */
+    public function resolveCurrentDatabase(?string $connection = null): string
+    {
+        $connection ??= $this->resolveConnectionName();
+        $activeConnections = DB::getConnections();
+
+        if (isset($activeConnections[$connection])) {
+            $activeDatabase = (string) $activeConnections[$connection]->getDatabaseName();
+            if ($activeDatabase !== '') {
+                return $activeDatabase;
+            }
+        }
+
+        $configured = $this->resolveConnectionParameters($connection)['database'];
+
+        if ($configured !== '') {
+            return $configured;
+        }
+
+        return $this->resolveDefaultDatabase($connection);
+    }
+
+    /**
+     * Execute a callback within the target school database and always restore the previous database.
+     */
+    public function runOnDatabase(
+        string $targetDatabase,
+        callable $callback,
+        ?string $connection = null,
+        bool $verifySchema = true,
+    ): mixed {
+        $this->assertValidDatabaseName($targetDatabase);
+
+        $connection ??= $this->resolveConnectionName();
+        $previousDatabase = $this->resolveCurrentDatabase($connection);
+        $switched = false;
+
+        try {
+            if ($targetDatabase !== $previousDatabase) {
+                if ($verifySchema && ! $this->schemaExists($targetDatabase, $connection)) {
+                    throw new RuntimeException("La base de datos escolar {$targetDatabase} no existe.");
+                }
+
+                $switched = true;
+                $this->switchDatabase($connection, $targetDatabase);
+                $this->forgetSpatiePermissionCache();
+            }
+
+            return $callback();
+        } finally {
+            if ($switched && $previousDatabase !== '') {
+                $this->switchDatabase($connection, $previousDatabase);
+                $this->forgetSpatiePermissionCache();
+            }
+        }
+    }
+
+    /**
+     * Ensure jobs dispatched onto a database-backed queue using the switchable school connection
+     * are enqueued into the immutable default school database where queue:work polls.
+     */
+    public function dispatchOnQueueDatabase(callable $dispatcher, ?string $connection = null): mixed
+    {
+        $queueConnectionName = (string) Config::get('queue.default', 'sync');
+        $queueConfig = (array) Config::get("queue.connections.{$queueConnectionName}", []);
+
+        if (($queueConfig['driver'] ?? null) !== 'database') {
+            return $dispatcher();
+        }
+
+        $schoolConnection = $connection ?? $this->resolveConnectionName();
+        if (! $this->isSchoolConnection($schoolConnection)) {
+            return $dispatcher();
+        }
+
+        $queueDbConnection = $queueConfig['connection'] ?? null;
+        $effectiveQueueDbConnection = ($queueDbConnection === null || $queueDbConnection === '')
+            ? (string) Config::get('database.default', 'mysql')
+            : (string) $queueDbConnection;
+
+        if ($effectiveQueueDbConnection !== $schoolConnection) {
+            return $dispatcher();
+        }
+
+        $defaultSchoolDatabase = $this->resolveDefaultDatabase($schoolConnection);
+        $currentDatabase = $this->resolveCurrentDatabase($schoolConnection);
+
+        if ($defaultSchoolDatabase === '' || $defaultSchoolDatabase === $currentDatabase) {
+            return $dispatcher();
+        }
+
+        return $this->runOnDatabase(
+            $defaultSchoolDatabase,
+            $dispatcher,
+            $schoolConnection,
+            verifySchema: false,
+        );
+    }
+
+    /**
+     * Validate that a database schema name only contains safe identifier characters.
+     */
+    private function assertValidDatabaseName(string $databaseName): void
+    {
+        if (! preg_match('/^[A-Za-z0-9_]+$/', $databaseName)) {
+            throw new InvalidArgumentException("Nombre de base de datos escolar inválido: {$databaseName}");
+        }
+    }
+
+    /**
+     * Reset Spatie permission cache when switching school databases in workers.
+     */
+    private function forgetSpatiePermissionCache(): void
+    {
+        if (! class_exists(PermissionRegistrar::class) || ! app()->bound(PermissionRegistrar::class)) {
+            return;
+        }
+
+        try {
+            app(PermissionRegistrar::class)->forgetCachedPermissions();
+        } catch (Throwable) {
+            // Do not mask database operations if permission cache backend is unavailable
+        }
     }
 
     /**

@@ -2,28 +2,28 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
-use App\Models\Usuario;
-use Yajra\DataTables\DataTables;
-use Maatwebsite\Excel\Facades\Excel;
-use App\Imports\UsersImport;
-use App\Imports\UsersImportTeachers;
-use App\Imports\ChangeGradeImport;
-use App\Imports\ChangePasswordImport;
-use App\Services\CambiarGradoUsuarioService;
-use App\Services\getPeriodoService;
+use App\Exports\UsersExport;
 use App\Models\Grado;
 use App\Models\Grupo;
+use App\Models\Usuario;
+use App\Services\CambiarGradoUsuarioService;
+use App\Services\getPeriodoService;
+use App\Services\ImportExportQueueService;
+use Illuminate\Http\Request;
 use Spatie\Permission\Models\Role;
-use App\Exports\UsersExport;
+use Yajra\DataTables\DataTables;
 
 class UsuariosController extends Controller
 {
     //
     protected $usersExport = UsersExport::class;
+
     private $user;
+
     public $grados;
+
     public $grupos;
+
     public $roles;
 
     public function __construct()
@@ -33,32 +33,32 @@ class UsuariosController extends Controller
 
     public function getUserData()
     {
-        $usersQuery = Usuario::withoutGlobalScope("usuarioRetirado")
+        $usersQuery = Usuario::withoutGlobalScope('usuarioRetirado')
             ->select(
-            "usuarios.id as id",
-            "usuarios.nombre as nombre",
-            "usuarios.apellido as apellido",
-            "usuarios.nuip as nuip",
-            "usuarios.correo as correo",
-            "grados.grado as grado",
-            "grupos.grupo as grupo",
-            "roles.name as role",
-        )
-            ->leftjoin(
-                "usuario_grado",
-                "usuario_grado.usuario_id",
-                "=",
-                "usuarios.id",
+                'usuarios.id as id',
+                'usuarios.nombre as nombre',
+                'usuarios.apellido as apellido',
+                'usuarios.nuip as nuip',
+                'usuarios.correo as correo',
+                'grados.grado as grado',
+                'grupos.grupo as grupo',
+                'roles.name as role',
             )
-            ->leftjoin("grados", "grados.id", "=", "usuario_grado.grado_id")
-            ->leftjoin("grupos", "grupos.id", "=", "usuario_grado.grupo_id")
             ->leftjoin(
-                "model_has_roles",
-                "model_has_roles.model_id",
-                "=",
-                "usuarios.id",
+                'usuario_grado',
+                'usuario_grado.usuario_id',
+                '=',
+                'usuarios.id',
             )
-            ->leftjoin("roles", "roles.id", "=", "model_has_roles.role_id");
+            ->leftjoin('grados', 'grados.id', '=', 'usuario_grado.grado_id')
+            ->leftjoin('grupos', 'grupos.id', '=', 'usuario_grado.grupo_id')
+            ->leftjoin(
+                'model_has_roles',
+                'model_has_roles.model_id',
+                '=',
+                'usuarios.id',
+            )
+            ->leftjoin('roles', 'roles.id', '=', 'model_has_roles.role_id');
 
         return $usersQuery;
     }
@@ -67,142 +67,170 @@ class UsuariosController extends Controller
     {
         $usuarios = $this->getUserData();
         if ($request->grado) {
-            $usuarios = $usuarios->where("grados.id", $request->grado);
+            $usuarios = $usuarios->where('grados.id', $request->grado);
         }
         if ($request->grupo) {
-            $usuarios = $usuarios->where("grupos.id", $request->grupo);
+            $usuarios = $usuarios->where('grupos.id', $request->grupo);
         }
         if ($request->role) {
-            $usuarios = $usuarios->where("roles.id", $request->role);
+            $usuarios = $usuarios->where('roles.id', $request->role);
         }
         if ($request->action == 'export') {
-            return $this->exportUsers($usuarios);
+            return $this->exportUsers($request);
         }
-        if($this->user->hasRole('profesor')) {
-            $usuarios = $usuarios->where("roles.id", 2);
+        if ($this->user->hasRole('profesor')) {
+            $usuarios = $usuarios->where('roles.id', 2);
         }
-        $datatables = new DataTables();
+        $datatables = new DataTables;
+
         return $datatables
             ->eloquent($usuarios)
-            ->addColumn("checkbox", function ($usuario) {
-                return '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="' .
-                    $usuario->id .
+            ->addColumn('checkbox', function ($usuario) {
+                return '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="'.
+                    $usuario->id.
                     '">';
             })
-            ->addColumn("action", function ($usuario) {
+            ->addColumn('action', function ($usuario) {
                 return '<a href="#" class="btn btn-xs btn-primary"><i class="glyphicon glyphicon-edit"></i> Edit</a>
-                        <a href="#" class="btn btn-xs btn-danger delete" data-id="' .
-                    $usuario->id .
+                        <a href="#" class="btn btn-xs btn-danger delete" data-id="'.
+                    $usuario->id.
                     '"><i class="glyphicon glyphicon-trash"></i> Delete</a>';
             })
-            ->rawColumns(["action", "checkbox"])
+            ->rawColumns(['action', 'checkbox'])
             ->toJson();
     }
 
-    private function exportUsers($usuarios)
+    private function exportUsers(Request $request)
     {
-        return Excel::download(new UsersExport($usuarios), 'usuarios.xlsx');
+        $result = app(ImportExportQueueService::class)->encolarExportacion(
+            ImportExportQueueService::EXPORT_USUARIOS,
+            [
+                'grado' => $request->grado,
+                'grupo' => $request->grupo,
+                'role' => $request->role,
+            ],
+            'xlsx',
+            requestedBy: auth()->id(),
+        );
+
+        if ($request->expectsJson()) {
+            return response()->json([
+                'queued' => true,
+                'path' => $result['path'],
+                'message' => 'Exportación de usuarios encolada correctamente.',
+            ], 202);
+        }
+
+        return redirect()
+            ->back()
+            ->with('success', 'Exportación de usuarios encolada correctamente.');
     }
 
     public function delete($id)
     {
         $usuario = Usuario::find($id);
         $usuario->delete();
-        return redirect()->route("dashboard");
+
+        return redirect()->route('dashboard');
     }
 
     public function importForm()
     {
-        return view("usuarios.import");
+        return view('usuarios.import');
     }
 
     public function import(Request $request)
     {
-        set_time_limit(300); // Aumenta el limite a 5 minutos
-        ini_set("memory_limit", "512M");
         $request->validate([
-            "file" => "required|file|mimes:xlsx,csv|max:10240",
+            'file' => 'required|file|mimes:xlsx,csv|max:10240',
         ]);
 
-        Excel::import(new UsersImport(), $request->file("file"));
+        app(ImportExportQueueService::class)->encolarImportacion(
+            ImportExportQueueService::IMPORT_USUARIOS,
+            $request->file('file'),
+            requestedBy: auth()->id(),
+        );
 
         return redirect()
-            ->route("usuarios")
-            ->with("success", "Usuarios importados correctamente.");
+            ->route('usuarios')
+            ->with('success', 'Importación de usuarios encolada correctamente.');
     }
 
     public function importTeachers(Request $request)
     {
-        set_time_limit(300);
-        ini_set("memory_limit", "512M");
         $request->validate([
-            "file" => "required|file|mimes:xlsx,csv|max:10240",
+            'file' => 'required|file|mimes:xlsx,csv|max:10240',
         ]);
 
-        Excel::import(new UsersImportTeachers(), $request->file("file"));
+        app(ImportExportQueueService::class)->encolarImportacion(
+            ImportExportQueueService::IMPORT_DOCENTES,
+            $request->file('file'),
+            requestedBy: auth()->id(),
+        );
 
-        // return redirect()->route('usuarios')->with('success', 'Usuarios importados correctamente.');
+        return redirect()
+            ->route('usuarios')
+            ->with('success', 'Importación de docentes encolada correctamente.');
     }
 
     public function retirarUsuario(Request $request)
     {
         $usuarioRetirado = UsuarioRetirado::updateOrCreate(
             [
-                "usuario_id" => $request->usuario_id,
+                'usuario_id' => $request->usuario_id,
             ],
             [
-                "motivo_retiro" => $request->motivo_retiro,
+                'motivo_retiro' => $request->motivo_retiro,
             ],
         );
 
         return redirect()
-            ->route("usuarios")
-            ->with("success", "Usuario retirado correctamente.");
+            ->route('usuarios')
+            ->with('success', 'Usuario retirado correctamente.');
     }
+
     public function importGrades(
         Request $request,
         CambiarGradoUsuarioService $cambiarGradoUsuarioService,
         getPeriodoService $getPeriodoService,
     ) {
-        set_time_limit(300);
-        ini_set("memory_limit", "512M");
         $request->validate([
-            "file" => "required|file|mimes:xlsx,csv|max:10240",
+            'file' => 'required|file|mimes:xlsx,csv|max:10240',
         ]);
 
-        Excel::import(
-            new ChangeGradeImport(
-                $cambiarGradoUsuarioService,
-                $getPeriodoService,
-            ),
-            $request->file("file"),
+        app(ImportExportQueueService::class)->encolarImportacion(
+            ImportExportQueueService::IMPORT_GRADOS,
+            $request->file('file'),
+            requestedBy: auth()->id(),
         );
 
-        //return redirect()
-        //    ->route("usuarios")
-        //    ->with("success", "Usuarios importados correctamente.");
+        return redirect()
+            ->route('usuarios')
+            ->with('success', 'Importación de grados encolada correctamente.');
     }
 
     public function importChangePassword(Request $request)
     {
-        set_time_limit(300);
-        ini_set("memory_limit", "512M");
         $request->validate([
-            "file" => "required|file|mimes:xlsx,csv|max:10240",
+            'file' => 'required|file|mimes:xlsx,csv|max:10240',
         ]);
 
-        Excel::import(new ChangePasswordImport(), $request->file("file"));
+        app(ImportExportQueueService::class)->encolarImportacion(
+            ImportExportQueueService::IMPORT_CONTRASENAS,
+            $request->file('file'),
+            requestedBy: auth()->id(),
+        );
 
         return redirect()
-            ->route("usuarios")
-            ->with("success", "Usuarios importados correctamente.");
+            ->route('usuarios')
+            ->with('success', 'Importación de contraseñas encolada correctamente.');
     }
 
     public function template()
     {
         return response()->download(
             storage_path(
-                "app/public/templates/TEMPLATE_IMPORT_ESTUDIANTES_PADRES.xlsx",
+                'app/public/templates/TEMPLATE_IMPORT_ESTUDIANTES_PADRES.xlsx',
             ),
         );
     }
@@ -217,10 +245,11 @@ class UsuariosController extends Controller
     public function render()
     {
         $this->getFilterData();
-        return view("usuarios", [
-            "grados" => $this->grados,
-            "grupos" => $this->grupos,
-            "roles" => $this->roles,
+
+        return view('usuarios', [
+            'grados' => $this->grados,
+            'grupos' => $this->grupos,
+            'roles' => $this->roles,
         ]);
     }
 }

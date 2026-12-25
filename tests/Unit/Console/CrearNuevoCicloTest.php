@@ -2,14 +2,19 @@
 
 namespace Tests\Unit\Console;
 
+use App\Jobs\CrearNuevoCicloJob;
+use App\Services\CrearNuevoCicloService;
 use App\Services\SchoolDatabaseManager;
+use DomainException;
 use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
+use Illuminate\Support\Facades\Queue;
 use RuntimeException;
 use Tests\TestCase;
 
@@ -176,6 +181,146 @@ class CrearNuevoCicloTest extends TestCase
 
         $this->assertTrue($caught);
         $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
+    }
+
+    public function test_enqueues_crear_nuevo_ciclo_job_when_queue_is_async_without_exposing_credentials(): void
+    {
+        Config::set('queue.default', 'database');
+        Queue::fake();
+        Process::fake();
+
+        $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
+
+        $this->assertSame(0, $exitCode);
+        Process::assertNothingRan();
+
+        Queue::assertPushed(CrearNuevoCicloJob::class, function (CrearNuevoCicloJob $job): bool {
+            $serialized = serialize($job);
+
+            return $job->year === '2027'
+                && $job->schoolDatabase === 'sgn2026'
+                && $job->databaseConnection === 'mysql'
+                && ! str_contains($serialized, 'p@ss')
+                && ! str_contains($serialized, 'MYSQL_PWD');
+        });
+    }
+
+    public function test_sync_option_runs_immediately_even_when_queue_is_database(): void
+    {
+        Config::set('queue.default', 'database');
+        Queue::fake();
+        Process::fake(fn () => Process::result(output: '', exitCode: 0));
+
+        $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027', '--sync' => true]);
+
+        $this->assertSame(0, $exitCode);
+        Queue::assertNothingPushed();
+
+        Process::assertRan(fn (PendingProcess $process): bool => is_array($process->command)
+            && $process->command[0] === 'mysqldump'
+            && ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1');
+    }
+
+    public function test_job_switches_worker_to_origin_school_database_clones_and_restores_worker_database(): void
+    {
+        $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
+        // Simulate a long-running worker currently connected to default sgn2026
+        $this->fakeDb->connection('mysql');
+
+        Process::fake(fn () => Process::result(output: '', exitCode: 0));
+
+        $job = new CrearNuevoCicloJob('2027', 'sgn2025', 'mysql', 42);
+        $service = new CrearNuevoCicloService(new SchoolDatabaseManager);
+
+        $middleware = $job->middleware();
+        $this->assertCount(1, $middleware);
+
+        $middleware[0]->handle($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
+            $queuedJob->handle($service);
+        });
+
+        // Must have dumped from sgn2025 (the job's school database), not the worker's default sgn2026
+        Process::assertRan(function (PendingProcess $process): bool {
+            return is_array($process->command)
+                && $process->command[0] === 'mysqldump'
+                && in_array('sgn2025', $process->command, true)
+                && ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1';
+        });
+
+        Process::assertRan(function (PendingProcess $process): bool {
+            return is_array($process->command)
+                && $process->command[0] === 'mysql'
+                && in_array('sgn2027', $process->command, true)
+                && ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1';
+        });
+
+        // Worker MUST be restored back to sgn2026 after job completes
+        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
+        $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
+    }
+
+    public function test_job_throws_domain_exception_scrubs_password_and_restores_worker_db_on_failure(): void
+    {
+        $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
+        $this->fakeDb->connection('mysql');
+
+        Process::fake(function (PendingProcess $process) {
+            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysqldump') {
+                return Process::result(
+                    output: '',
+                    errorOutput: 'Access denied using password p@ss%"word$1',
+                    exitCode: 2
+                );
+            }
+
+            return Process::result(output: '', exitCode: 0);
+        });
+
+        $loggedContexts = [];
+        Log::shouldReceive('error')->atLeast()->once()->andReturnUsing(function ($message, $context = []) use (&$loggedContexts) {
+            $loggedContexts[] = [$message, $context];
+        });
+
+        $job = new CrearNuevoCicloJob('2027', 'sgn2025', 'mysql', 7);
+        $service = new CrearNuevoCicloService(new SchoolDatabaseManager);
+
+        $caught = false;
+        try {
+            $job->middleware()[0]->handle($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
+                $queuedJob->handle($service);
+            });
+        } catch (DomainException) {
+            $caught = true;
+        }
+
+        $this->assertTrue($caught);
+        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
+        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
+        $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
+
+        $serializedLogs = json_encode($loggedContexts);
+        $this->assertStringNotContainsString('p@ss%"word$1', (string) $serializedLogs);
+        $this->assertStringContainsString('[REDACTED]', (string) $serializedLogs);
+    }
+
+    public function test_dispatch_from_non_default_school_year_routes_database_queue_to_default_schema(): void
+    {
+        $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
+        Config::set('queue.default', 'database');
+        Config::set('queue.connections.database.connection', null);
+
+        $manager = new SchoolDatabaseManager;
+        $this->fakeDb->connection('mysql');
+        $manager->switchDatabase('mysql', 'sgn2025');
+        $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
+
+        $dbDuringDispatch = null;
+        $manager->dispatchOnQueueDatabase(function () use (&$dbDuringDispatch): void {
+            $dbDuringDispatch = Config::get('database.connections.mysql.database');
+        }, 'mysql');
+
+        $this->assertSame('sgn2026', $dbDuringDispatch);
+        $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
     }
 }
 
