@@ -20,6 +20,25 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | School Cycle Database Settings
+    |--------------------------------------------------------------------------
+    |
+    | Immutable configuration keys used to resolve the base school cycle
+    | database and schema existence cache safely with config:cache, CLI,
+    | queues, and multi-request processes.
+    |
+    */
+
+    'default_school_database' => env('DB_DATABASE'),
+
+    'default_school_url' => env('DB_URL'),
+
+    'schema_cache_store' => env('DB_SCHEMA_CACHE_STORE'),
+
+    'schema_cache_ttl' => (int) env('DB_SCHEMA_CACHE_TTL', 300),
+
+    /*
+    |--------------------------------------------------------------------------
     | Database Connections
     |--------------------------------------------------------------------------
     |
