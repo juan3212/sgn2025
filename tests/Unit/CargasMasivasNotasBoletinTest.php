@@ -7,6 +7,7 @@ use App\Http\Controllers\notasActividadesController;
 use App\Livewire\Pages\Estudiantes\Boletin;
 use App\Models\Usuario;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
@@ -460,17 +461,47 @@ test('Boletin::setNotas ejecuta 3 consultas masivas fijas, ordena, calcula borde
         {
             $this->dispatched[] = [$event, $params];
         }
+
+        public function configurarContexto(array $user, int $periodoId): void
+        {
+            $this->user = $user;
+            $this->periodoId = $periodoId;
+        }
+
+        public function ejecutarSetNotas(): void
+        {
+            $this->setNotas();
+        }
+
+        public function obtenerDirectorCurso()
+        {
+            return $this->directorCurso;
+        }
+
+        public function obtenerNotasMateria($materiaId)
+        {
+            return $this->NotasMateria($materiaId);
+        }
+
+        public function obtenerNotasRecuperacion($materiaId)
+        {
+            return $this->NotasRecuperacion($materiaId);
+        }
+
+        public function obtenerNotasCompetencias($materiaId)
+        {
+            return $this->NotasCompetencias($materiaId);
+        }
     };
-    $boletin->user = [
+    $boletin->configurarContexto([
         'id' => $est->id,
         'gradoID' => $gradoId,
         'grupoID' => $grupoId,
-    ];
-    $boletin->periodoId = $p3;
+    ], $p3);
 
     DB::flushQueryLog();
     DB::enableQueryLog();
-    $boletin->setNotas();
+    $boletin->ejecutarSetNotas();
     $queries = DB::getQueryLog();
     DB::disableQueryLog();
 
@@ -478,13 +509,13 @@ test('Boletin::setNotas ejecuta 3 consultas masivas fijas, ordena, calcula borde
         ->and(a10ContarQueriesPorTabla($queries, 'notas_recuperaciones'))->toBe(1)
         ->and(a10ContarQueriesPorTabla($queries, 'notas_finales_competencias'))->toBe(1)
         ->and($queries)->toHaveCount(5)
-        ->and($boletin->directorCurso)->toBe($director->id)
+        ->and($boletin->obtenerDirectorCurso())->toBe($director->id)
         ->and($boletin->dispatched)->toBe([['directorCursoNombre', ['Maria Directora']]]);
 
     $porNombre = collect($boletin->materiasNotas)->keyBy('materia');
 
     $math = $porNombre->get('MATH');
-    expect($math['notas'])->toBeInstanceOf(EloquentCollection::class)
+    expect($math['notas'])->toBeInstanceOf(Collection::class)
         ->and($math['notas']->pluck('periodo_id')->all())->toBe([$p1, $p2, $p3])
         ->and($math['notas']->pluck('nota_final')->all())->toBe(['5.50', '8.13', '6.00'])
         ->and($math['recuperacion']->pluck('periodo_id')->all())->toBe([$p1, $p2])
@@ -492,31 +523,40 @@ test('Boletin::setNotas ejecuta 3 consultas masivas fijas, ordena, calcula borde
         ->and($math['promedio'])->toBe(7.11)
         ->and($math['promedioPeriodo'])->toBe('6.00')
         ->and($math['competencias']->keys()->all())->toBe([0, 1, 2, 3])
-        ->and($math['competencias']->pluck('nombre')->all())->toBe(['Alpha', 'BetaZero', 'GammaNull', 'Zeta'])
+        ->and($math['competencias']->pluck('descripcion')->all())->toBe(['Desc Alpha', 'Desc Zero', 'Desc Null', 'Desc Zeta'])
         ->and($math['competencias']->pluck('nota_final')->all())->toBe(['9.00', 1, 1, '8.00']);
 
-    // Verificar atributos y $original limpios (sin materia_id residual)
-    foreach ([$math['notas']->first(), $math['recuperacion']->first(), $math['competencias']->first()] as $modelo) {
+    $notasMath = $boletin->obtenerNotasMateria($matMath);
+    $recupMath = $boletin->obtenerNotasRecuperacion($matMath);
+    $compMath = $boletin->obtenerNotasCompetencias($matMath);
+
+    // Verificar atributos y $original limpios (sin materia_id residual) en modelos Eloquent
+    foreach ([$notasMath->first(), $recupMath->first(), $compMath->first()] as $modelo) {
         expect($modelo->getAttributes())->not->toHaveKey('materia_id')
             ->and($modelo->getOriginal())->not->toHaveKey('materia_id');
     }
+
+    expect($compMath->pluck('nombre')->all())->toBe(['Alpha', 'BetaZero', 'GammaNull', 'Zeta']);
 
     $sci = $porNombre->get('SCIENCE');
     expect($sci['promedio'])->toBe(6.75)
         ->and($sci['promedioPeriodo'])->toBe('6.50');
 
     $empty = $porNombre->get('ART');
-    expect($empty['notas'])->toBeInstanceOf(EloquentCollection::class)->toHaveCount(0)
-        ->and($empty['recuperacion'])->toBeInstanceOf(EloquentCollection::class)->toHaveCount(0)
-        ->and($empty['competencias'])->toBeInstanceOf(EloquentCollection::class)->toHaveCount(0)
+    expect($empty['notas'])->toBeInstanceOf(Collection::class)->toHaveCount(0)
+        ->and($empty['recuperacion'])->toBeInstanceOf(Collection::class)->toHaveCount(0)
+        ->and($empty['competencias'])->toBeInstanceOf(Collection::class)->toHaveCount(0)
         ->and($empty['promedio'])->toBe(0)
         ->and($empty['promedioPeriodo'])->toBe(0);
 
-    // Métodos públicos individuales delegan y devuelven resultados equivalentes
-    expect($boletin->NotasMateria($matMath)->toArray())->toBe($math['notas']->toArray())
-        ->and($boletin->NotasRecuperacion($matMath)->toArray())->toBe($math['recuperacion']->toArray())
-        ->and($boletin->NotasCompetencias($matMath)->toArray())->toBe($math['competencias']->toArray())
-        ->and($boletin->NotasMateria(null))->toBeInstanceOf(EloquentCollection::class)->toHaveCount(0);
+    // Métodos individuales delegan a las cargas masivas y devuelven resultados equivalentes
+    expect($notasMath->map(fn ($n) => ['periodo_id' => $n->periodo_id, 'nota_final' => $n->nota_final])->values()->all())
+        ->toBe($math['notas']->all())
+        ->and($recupMath->map(fn ($n) => ['periodo_id' => $n->periodo_id, 'nota_final' => $n->nota_final])->values()->all())
+        ->toBe($math['recuperacion']->all())
+        ->and($compMath->map(fn ($c) => ['descripcion' => $c->descripcion, 'nota_final' => $c->nota_final])->values()->all())
+        ->toBe($math['competencias']->all())
+        ->and($boletin->obtenerNotasMateria(null))->toBeInstanceOf(EloquentCollection::class)->toHaveCount(0);
 });
 
 test('Boletin::setNotas evita las 3 consultas masivas cuando el estudiante no tiene materias', function () {
@@ -534,17 +574,27 @@ test('Boletin::setNotas evita las 3 consultas masivas cuando el estudiante no ti
         {
             $this->dispatched[] = [$event, $params];
         }
+
+        public function configurarContexto(array $user, int $periodoId): void
+        {
+            $this->user = $user;
+            $this->periodoId = $periodoId;
+        }
+
+        public function ejecutarSetNotas(): void
+        {
+            $this->setNotas();
+        }
     };
-    $boletin->user = [
+    $boletin->configurarContexto([
         'id' => $est->id,
         'gradoID' => $gradoId,
         'grupoID' => $grupoId,
-    ];
-    $boletin->periodoId = 1;
+    ], 1);
 
     DB::flushQueryLog();
     DB::enableQueryLog();
-    $boletin->setNotas();
+    $boletin->ejecutarSetNotas();
     $queries = DB::getQueryLog();
     DB::disableQueryLog();
 

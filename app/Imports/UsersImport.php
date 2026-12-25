@@ -26,13 +26,20 @@ class UsersImport implements
 
     public function __construct()
     {
-        $this->roles = Role::all()->keyBy("name");
-        $this->grados = Grado::all()->keyBy("grado");
-        $this->grupos = Grupo::all()->keyBy("grupo");
+        // Lookups cargados de forma diferida en collection() para compatibilidad con colas y SetDatabaseConnection.
+    }
+
+    protected function loadLookups(): void
+    {
+        $this->roles ??= Role::all()->keyBy('name');
+        $this->grados ??= Grado::all()->keyBy('grado');
+        $this->grupos ??= Grupo::all()->keyBy('grupo');
     }
 
     public function collection(Collection $rows)
     {
+        $this->loadLookups();
+
         foreach ($rows as $row) {
             if (
                 !isset($row["documento_estudiante"]) ||
