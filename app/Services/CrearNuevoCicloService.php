@@ -32,6 +32,10 @@ class CrearNuevoCicloService
         'matricula_completada_info',
         'comentarios_estudiante_periodo',
         'usuario_facturacion',
+        'jobs',
+        'failed_jobs',
+        'job_batches',
+        'sessions',
     ];
 
     private SchoolDatabaseManager $databaseManager;

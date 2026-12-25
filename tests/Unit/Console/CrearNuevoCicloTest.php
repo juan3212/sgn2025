@@ -101,7 +101,7 @@ class CrearNuevoCicloTest extends TestCase
     {
         Process::fake(fn () => Process::result(output: '', exitCode: 0));
 
-        $this->fakeDb->existingTables = ['notas'];
+        $this->fakeDb->existingTables = ['notas', 'jobs', 'failed_jobs', 'job_batches', 'sessions'];
 
         $manager = new SchoolDatabaseManager;
         $cacheKey = $manager->schemaCacheKey('sgn2027', 'mysql');
@@ -140,7 +140,7 @@ class CrearNuevoCicloTest extends TestCase
         });
 
         // Connection restored back to origin and FK checks re-enabled
-        $this->assertSame(['notas'], $this->fakeDb->truncatedTables);
+        $this->assertSame(['notas', 'jobs', 'failed_jobs', 'job_batches', 'sessions'], $this->fakeDb->truncatedTables);
         $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
         $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
         $this->assertContains('SET FOREIGN_KEY_CHECKS=0;', $this->fakeDb->statements);
