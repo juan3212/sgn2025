@@ -1,0 +1,4451 @@
+diff --git a/app/Console/Commands/CrearNuevoCiclo.php b/app/Console/Commands/CrearNuevoCiclo.php
+index 4678e51..3e1770b 100644
+--- a/app/Console/Commands/CrearNuevoCiclo.php
++++ b/app/Console/Commands/CrearNuevoCiclo.php
+@@ -2,12 +2,11 @@
+ 
+ namespace App\Console\Commands;
+ 
++use App\Services\CrearNuevoCicloService;
+ use App\Services\SchoolDatabaseManager;
++use DomainException;
+ use Illuminate\Console\Command;
+-use Illuminate\Support\Facades\DB;
+-use Illuminate\Support\Facades\Process;
+-use Illuminate\Support\Facades\Schema;
+-use Throwable;
++use Illuminate\Support\Facades\Config;
+ 
+ class CrearNuevoCiclo extends Command
+ {
+@@ -16,7 +15,7 @@ class CrearNuevoCiclo extends Command
+      *
+      * @var string
+      */
+-    protected $signature = 'app:crear-nuevo-ciclo {year : Año del nuevo ciclo}';
++    protected $signature = 'app:crear-nuevo-ciclo {year : Año del nuevo ciclo} {--sync : Ejecutar de forma síncrona sin encolar} {--requested-by= : ID del usuario solicitante}';
+ 
+     /**
+      * The console command description.
+@@ -26,7 +25,8 @@ class CrearNuevoCiclo extends Command
+     protected $description = 'Clona la base de datos actual, crea la del nuevo año y limpia las tablas transaccionales';
+ 
+     public function __construct(
+-        private ?SchoolDatabaseManager $databaseManager = null
++        private ?SchoolDatabaseManager $databaseManager = null,
++        private ?CrearNuevoCicloService $cicloService = null,
+     ) {
+         parent::__construct();
+     }
+@@ -37,265 +37,55 @@ public function __construct(
+     public function handle()
+     {
+         $newYear = (string) $this->argument('year');
+-
+-        if (! preg_match('/^\d{4}$/', $newYear)) {
+-            $this->error('Año escolar inválido. Debe ser un año numérico de 4 dígitos.');
+-
+-            return self::FAILURE;
+-        }
+-
+         $databaseManager = $this->databaseManager ?? app(SchoolDatabaseManager::class);
+-        $connectionName = $databaseManager->resolveConnectionName();
+-        $dbOrigen = DB::connection($connectionName)->getDatabaseName()
+-            ?: $databaseManager->resolveConnectionParameters($connectionName)['database'];
+-
+-        if ($dbOrigen === '') {
+-            $this->error('No se pudo determinar la base de datos de origen desde la configuración.');
++        $cicloService = $this->cicloService ?? app(CrearNuevoCicloService::class, [
++            'databaseManager' => $databaseManager,
++        ]);
++
++        $queueTarget = $databaseManager->resolveHeavyQueueTarget();
++        $queueDriver = Config::get("queue.connections.{$queueTarget['connection']}.driver");
++
++        if ($this->option('sync') || $queueDriver === 'sync') {
++            $result = $cicloService->ejecutar(
++                $newYear,
++                logger: function (string $level, string $message): void {
++                    match ($level) {
++                        'error' => $this->error($message),
++                        'line' => $this->line($message),
++                        default => $this->info($message),
++                    };
++                },
++            );
+ 
+-            return self::FAILURE;
++            return $result['success'] ? self::SUCCESS : self::FAILURE;
+         }
+ 
+-        $dbDestino = 'sgn'.$newYear;
++        $requestedByOption = $this->option('requested-by');
++        $requestedBy = is_numeric($requestedByOption)
++            ? (int) $requestedByOption
++            : (is_numeric(auth()->id()) ? (int) auth()->id() : null);
+ 
+-        $this->info("Iniciando proceso: $dbOrigen -> $dbDestino");
+-
+-        // 1. Verificar si ya existe
+-        $exists = DB::connection($connectionName)->select(
+-            'SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?',
+-            [$dbDestino]
+-        );
+-        if (! empty($exists)) {
+-            $this->error("¡La base de datos $dbDestino ya existe! Proceso abortado para evitar borrar datos.");
++        try {
++            $queued = $cicloService->encolar($newYear, requestedBy: $requestedBy);
++        } catch (DomainException $e) {
++            $this->error($e->getMessage());
+ 
+             return self::FAILURE;
+         }
+ 
+-        // 2. Crear la nueva Base de Datos
+-        $this->info("Creando base de datos $dbDestino...");
+-        DB::connection($connectionName)->statement("CREATE DATABASE `{$dbDestino}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+-
+-        // 3. Clonar Estructura y Datos con Process (sin pipe de shell ni contraseña en argv)
+-        $this->info('Clonando tablas y datos (esto puede tardar unos segundos)...');
+-
+-        if (! $this->cloneDatabase($databaseManager, $connectionName, $dbOrigen, $dbDestino)) {
+-            DB::connection($connectionName)->statement("DROP DATABASE `{$dbDestino}`");
++        if (! $queued['queued']) {
++            $this->error($queued['error'] ?? 'No se pudo encolar la creación del nuevo ciclo.');
+ 
+             return self::FAILURE;
+         }
+ 
+-        // 4. Conectarse a la NUEVA base de datos para limpiar
+-        $this->info("Limpiando datos antiguos en $dbDestino...");
+-
+-        $switchedToDestino = false;
+-        $foreignKeyChecksDisabled = false;
+-
+-        try {
+-            // Marcar antes de mutar configuración para garantizar restauración en finally si falla la reconexión
+-            $switchedToDestino = true;
+-            $databaseManager->switchDatabase($connectionName, $dbDestino);
+-
+-            // 5. Ejecutar Limpieza (Truncate)
+-            // Desactivar FK checks
+-            DB::connection($connectionName)->statement('SET FOREIGN_KEY_CHECKS=0;');
+-            $foreignKeyChecksDisabled = true;
+-
+-            $tablasParaLimpiar = [
+-                'notas',
+-                'notas_finales_materias',
+-                'notas_finales_competencias',
+-                'notas_recuperaciones',
+-                'actividades',
+-                'competencias',
+-                'materias',
+-                'materia_has_competencia',
+-                'pago_matricula',
+-                'usuario_estado_pago',
+-                'usuarios_promovidos',
+-                'usuario_bloqueado',
+-                'matricula_completada_info',
+-                'comentarios_estudiante_periodo',
+-                'usuario_facturacion',
+-                // Agrega aquí cualquier otra tabla que deba empezar vacía
+-            ];
+-
+-            foreach ($tablasParaLimpiar as $tabla) {
+-                if (Schema::connection($connectionName)->hasTable($tabla)) {
+-                    DB::connection($connectionName)->table($tabla)->truncate();
+-                    $this->line(" - Tabla $tabla limpiada.");
+-                }
+-            }
+-
+-            $this->info('4. Ejecutando promoción de estudiantes...');
+-            $resultados = $this->promoverEstudiantes($connectionName);
+-        } finally {
+-            if ($foreignKeyChecksDisabled) {
+-                try {
+-                    // Reactivar FK checks
+-                    DB::connection($connectionName)->statement('SET FOREIGN_KEY_CHECKS=1;');
+-                } catch (Throwable) {
+-                    // No impedir la restauración de la conexión original si la sesión actual falló
+-                }
+-            }
+-
+-            if ($switchedToDestino) {
+-                // Restaurar la conexión original (crítico para colas, CLI encadenado y Artisan::call desde HTTP)
+-                $databaseManager->switchDatabase($connectionName, $dbOrigen);
+-            }
+-        }
+-
+-        // Invalidar caché solo cuando el nuevo ciclo quedó limpio, promovido y la conexión restaurada
+-        $databaseManager->forgetSchemaCache($dbDestino, $connectionName);
++        $workerCommand = $queued['queue'] !== null
++            ? "php artisan queue:work {$queued['queue_connection']} --queue={$queued['queue']} --tries=1"
++            : "php artisan queue:work {$queued['queue_connection']} --tries=1";
+ 
+-        $this->info('=== PROCESO COMPLETADO ===');
+-        $this->info('Resumen de Promoción:');
+-        $this->info('- Promovidos por regla especial: '.$resultados['excepcion']);
+-        $this->info('- Promovidos al siguiente grado: '.$resultados['regular']);
+-        $this->info('- Sin cambios (Grado Máximo): '.$resultados['sin_cambios']);
++        $this->info("Creación del ciclo {$queued['destino']} encolada correctamente (origen: {$queued['origen']}).");
++        $this->line("Ejecute {$workerCommand} para procesar el trabajo en segundo plano.");
+ 
+         return self::SUCCESS;
+     }
+-
+-    private function cloneDatabase(
+-        SchoolDatabaseManager $databaseManager,
+-        string $connectionName,
+-        string $dbOrigen,
+-        string $dbDestino
+-    ): bool {
+-        $params = $databaseManager->resolveConnectionParameters($connectionName);
+-
+-        $connectionArgs = ['-h', $params['host']];
+-        if ($params['port'] !== '') {
+-            $connectionArgs[] = '-P';
+-            $connectionArgs[] = $params['port'];
+-        }
+-        if ($params['unix_socket'] !== '') {
+-            $connectionArgs[] = '-S';
+-            $connectionArgs[] = $params['unix_socket'];
+-        }
+-        if ($params['username'] !== '') {
+-            $connectionArgs[] = '-u';
+-            $connectionArgs[] = $params['username'];
+-        }
+-
+-        $env = $params['password'] !== '' ? ['MYSQL_PWD' => $params['password']] : [];
+-
+-        $dumpFile = tempnam(sys_get_temp_dir(), 'sgn_ciclo_');
+-        if ($dumpFile === false) {
+-            $this->error('No se pudo crear el archivo temporal para clonar la base de datos.');
+-
+-            return false;
+-        }
+-
+-        $stream = null;
+-
+-        try {
+-            $dumpCommand = array_merge(
+-                ['mysqldump'],
+-                $connectionArgs,
+-                ['--routines', '--result-file='.$dumpFile, $dbOrigen]
+-            );
+-
+-            $dumpResult = Process::forever()->env($env)->run($dumpCommand);
+-
+-            if ($dumpResult->failed()) {
+-                $this->error('Error al exportar la base de datos origen con mysqldump. Verifica que mysqldump esté instalado y las credenciales sean correctas.');
+-                if (trim($dumpResult->errorOutput()) !== '') {
+-                    $this->line(trim($dumpResult->errorOutput()));
+-                }
+-
+-                return false;
+-            }
+-
+-            $stream = fopen($dumpFile, 'rb');
+-            if ($stream === false) {
+-                $this->error('No se pudo leer el archivo temporal de respaldo.');
+-
+-                return false;
+-            }
+-
+-            $importCommand = array_merge(['mysql'], $connectionArgs, [$dbDestino]);
+-
+-            $importResult = Process::forever()->env($env)->input($stream)->run($importCommand);
+-
+-            if ($importResult->failed()) {
+-                $this->error('Error al importar el respaldo en la nueva base de datos con mysql.');
+-                if (trim($importResult->errorOutput()) !== '') {
+-                    $this->line(trim($importResult->errorOutput()));
+-                }
+-
+-                return false;
+-            }
+-
+-            return true;
+-        } finally {
+-            if (is_resource($stream)) {
+-                fclose($stream);
+-            }
+-
+-            if (is_file($dumpFile)) {
+-                @unlink($dumpFile);
+-            }
+-        }
+-    }
+-
+-    private function promoverEstudiantes(string $connectionName = 'mysql')
+-    {
+-        $countExcepcion = 0;
+-        $countGeneral = 0;
+-        $countGraduados = 0; // Contador para los que salen del colegio
+-
+-        // 1. Obtener ID del grado máximo (Asumimos que el ID más alto es el grado 11)
+-        $maxGradoId = DB::connection($connectionName)->table('grados')->max('id');
+-
+-        // 2. Listado de excepciones (Repitentes o Promoción Anticipada)
+-        // Clave: usuario_id, Valor: grado_destino
+-        $excepciones = DB::connection($connectionName)->table('usuarios_promovidos')->pluck('grado_destino', 'usuario_id');
+-
+-        // 3. Todos los estudiantes matriculados (Copia exacta del 2025)
+-        $matriculas = DB::connection($connectionName)->table('usuario_grado')->get();
+-
+-        foreach ($matriculas as $matricula) {
+-            $nuevoGrado = null;
+-            $esGraduado = false;
+-
+-            // --- CASO A: REGLA ESPECIAL (Prioridad Máxima) ---
+-            // Si está en la lista (ej. Repitente de 11 o Sobresaliente de 8 a 10)
+-            if (isset($excepciones[$matricula->usuario_id])) {
+-                $nuevoGrado = $excepciones[$matricula->usuario_id];
+-                $countExcepcion++;
+-            }
+-            // --- CASO B: PROMOCIÓN NORMAL ---
+-            // Si NO es el último grado, pasa al siguiente
+-            elseif ($matricula->grado_id < $maxGradoId) {
+-                $nuevoGrado = $matricula->grado_id + 1;
+-                $countGeneral++;
+-            }
+-            // --- CASO C: GRADUADOS (Grado 11 que NO repite) ---
+-            else {
+-                $esGraduado = true;
+-                $countGraduados++;
+-            }
+-
+-            // --- APLICAR CAMBIOS ---
+-            if ($nuevoGrado) {
+-                // Actualizamos el grado
+-                DB::connection($connectionName)->table('usuario_grado')
+-                    ->where('id', $matricula->id)
+-                    ->update([
+-                        'grado_id' => $nuevoGrado,
+-                        'updated_at' => now(),
+-                    ]);
+-            } elseif ($esGraduado) {
+-                // ¡AQUÍ ESTÁ LA CORRECCIÓN!
+-                // Si se gradúa, lo sacamos de la tabla de matrículas del 2026
+-                DB::connection($connectionName)->table('usuario_grado')->delete($matricula->id);
+-            }
+-        }
+-
+-        return [
+-            'excepcion' => $countExcepcion,
+-            'regular' => $countGeneral,
+-            'sin_cambios' => $countGraduados, // Ahora representa a los eliminados/graduados
+-        ];
+-    }
+ }
+diff --git a/app/Http/Controllers/UsuariosController.php b/app/Http/Controllers/UsuariosController.php
+index 5e8a8e9..e1ec394 100644
+--- a/app/Http/Controllers/UsuariosController.php
++++ b/app/Http/Controllers/UsuariosController.php
+@@ -6,12 +6,8 @@
+ use App\Models\Usuario;
+ use Yajra\DataTables\DataTables;
+ use Maatwebsite\Excel\Facades\Excel;
+-use App\Imports\UsersImport;
+-use App\Imports\UsersImportTeachers;
+-use App\Imports\ChangeGradeImport;
+-use App\Imports\ChangePasswordImport;
+-use App\Services\CambiarGradoUsuarioService;
+-use App\Services\getPeriodoService;
++use App\Services\ExportDataService;
++use App\Services\ImportExportQueueService;
+ use App\Models\Grado;
+ use App\Models\Grupo;
+ use Spatie\Permission\Models\Role;
+@@ -33,54 +29,24 @@ public function __construct()
+ 
+     public function getUserData()
+     {
+-        $usersQuery = Usuario::withoutGlobalScope("usuarioRetirado")
+-            ->select(
+-            "usuarios.id as id",
+-            "usuarios.nombre as nombre",
+-            "usuarios.apellido as apellido",
+-            "usuarios.nuip as nuip",
+-            "usuarios.correo as correo",
+-            "grados.grado as grado",
+-            "grupos.grupo as grupo",
+-            "roles.name as role",
+-        )
+-            ->leftjoin(
+-                "usuario_grado",
+-                "usuario_grado.usuario_id",
+-                "=",
+-                "usuarios.id",
+-            )
+-            ->leftjoin("grados", "grados.id", "=", "usuario_grado.grado_id")
+-            ->leftjoin("grupos", "grupos.id", "=", "usuario_grado.grupo_id")
+-            ->leftjoin(
+-                "model_has_roles",
+-                "model_has_roles.model_id",
+-                "=",
+-                "usuarios.id",
+-            )
+-            ->leftjoin("roles", "roles.id", "=", "model_has_roles.role_id");
+-
+-        return $usersQuery;
++        return app(ExportDataService::class)->buildUsuariosQuery();
+     }
+ 
+     public function userData(Request $request)
+     {
+-        $usuarios = $this->getUserData();
+-        if ($request->grado) {
+-            $usuarios = $usuarios->where("grados.id", $request->grado);
+-        }
+-        if ($request->grupo) {
+-            $usuarios = $usuarios->where("grupos.id", $request->grupo);
+-        }
+-        if ($request->role) {
+-            $usuarios = $usuarios->where("roles.id", $request->role);
+-        }
++        $user = auth()->user() ?? $this->user;
++        $isProfesor = (bool) ($user && $user->hasRole('profesor'));
++
++        $usuarios = app(ExportDataService::class)->buildUsuariosQuery([
++            'grado' => $request->grado,
++            'grupo' => $request->grupo,
++            'role' => $isProfesor ? null : $request->role,
++            'solo_estudiantes' => $isProfesor,
++        ]);
++
+         if ($request->action == 'export') {
+             return $this->exportUsers($usuarios);
+         }
+-        if($this->user->hasRole('profesor')) {
+-            $usuarios = $usuarios->where("roles.id", 2);
+-        }
+         $datatables = new DataTables();
+         return $datatables
+             ->eloquent($usuarios)
+@@ -118,30 +84,38 @@ public function importForm()
+ 
+     public function import(Request $request)
+     {
+-        set_time_limit(300); // Aumenta el limite a 5 minutos
+-        ini_set("memory_limit", "512M");
+         $request->validate([
+             "file" => "required|file|mimes:xlsx,csv|max:10240",
+         ]);
+ 
+-        Excel::import(new UsersImport(), $request->file("file"));
++        $transfer = app(ImportExportQueueService::class)->encolarImportacion(
++            ImportExportQueueService::IMPORT_USUARIOS,
++            $request->file("file"),
++            requestedBy: auth()->id(),
++        );
+ 
+         return redirect()
+             ->route("usuarios")
+-            ->with("success", "Usuarios importados correctamente.");
++            ->with("success", "Importación de usuarios encolada correctamente.")
++            ->with("transfer_id", $transfer['id']);
+     }
+ 
+     public function importTeachers(Request $request)
+     {
+-        set_time_limit(300);
+-        ini_set("memory_limit", "512M");
+         $request->validate([
+             "file" => "required|file|mimes:xlsx,csv|max:10240",
+         ]);
+ 
+-        Excel::import(new UsersImportTeachers(), $request->file("file"));
++        $transfer = app(ImportExportQueueService::class)->encolarImportacion(
++            ImportExportQueueService::IMPORT_DOCENTES,
++            $request->file("file"),
++            requestedBy: auth()->id(),
++        );
+ 
+-        // return redirect()->route('usuarios')->with('success', 'Usuarios importados correctamente.');
++        return redirect()
++            ->route("usuarios")
++            ->with("success", "Importación de docentes encolada correctamente.")
++            ->with("transfer_id", $transfer['id']);
+     }
+ 
+     public function retirarUsuario(Request $request)
+@@ -159,43 +133,40 @@ public function retirarUsuario(Request $request)
+             ->route("usuarios")
+             ->with("success", "Usuario retirado correctamente.");
+     }
+-    public function importGrades(
+-        Request $request,
+-        CambiarGradoUsuarioService $cambiarGradoUsuarioService,
+-        getPeriodoService $getPeriodoService,
+-    ) {
+-        set_time_limit(300);
+-        ini_set("memory_limit", "512M");
++    public function importGrades(Request $request)
++    {
+         $request->validate([
+             "file" => "required|file|mimes:xlsx,csv|max:10240",
+         ]);
+ 
+-        Excel::import(
+-            new ChangeGradeImport(
+-                $cambiarGradoUsuarioService,
+-                $getPeriodoService,
+-            ),
++        $transfer = app(ImportExportQueueService::class)->encolarImportacion(
++            ImportExportQueueService::IMPORT_GRADOS,
+             $request->file("file"),
++            requestedBy: auth()->id(),
+         );
+ 
+-        //return redirect()
+-        //    ->route("usuarios")
+-        //    ->with("success", "Usuarios importados correctamente.");
++        return redirect()
++            ->route("usuarios")
++            ->with("success", "Importación de grados encolada correctamente.")
++            ->with("transfer_id", $transfer['id']);
+     }
+ 
+     public function importChangePassword(Request $request)
+     {
+-        set_time_limit(300);
+-        ini_set("memory_limit", "512M");
+         $request->validate([
+             "file" => "required|file|mimes:xlsx,csv|max:10240",
+         ]);
+ 
+-        Excel::import(new ChangePasswordImport(), $request->file("file"));
++        $transfer = app(ImportExportQueueService::class)->encolarImportacion(
++            ImportExportQueueService::IMPORT_CONTRASENAS,
++            $request->file("file"),
++            requestedBy: auth()->id(),
++        );
+ 
+         return redirect()
+             ->route("usuarios")
+-            ->with("success", "Usuarios importados correctamente.");
++            ->with("success", "Importación de contraseñas encolada correctamente.")
++            ->with("transfer_id", $transfer['id']);
+     }
+ 
+     public function template()
+diff --git a/app/Http/Controllers/administrador/SistemaController.php b/app/Http/Controllers/administrador/SistemaController.php
+index 9ab1a96..b08aeea 100644
+--- a/app/Http/Controllers/administrador/SistemaController.php
++++ b/app/Http/Controllers/administrador/SistemaController.php
+@@ -3,49 +3,59 @@
+ namespace App\Http\Controllers\administrador;
+ 
+ use App\Http\Controllers\Controller;
++use App\Services\SchoolDatabaseManager;
+ use Illuminate\Http\Request;
+ use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\Config;
+ use Illuminate\Support\Facades\Log;
+-use Illuminate\Support\Facades\DB;
+-
+ 
+ class SistemaController extends Controller
+ {
+-    //
+     public function crearNuevoCiclo(Request $request)
+     {
+         // 1. Validación de seguridad extra (aunque ya tengas middleware)
+-        if (!auth()->user()->hasRole('Super-Admin')) {
++        if (! auth()->user()->hasRole('Super-Admin')) {
+             abort(403, 'Acceso denegado. Solo Super-Admin.');
+         }
+ 
+         // 2. Validación de datos
+         $request->validate([
+-            'anio_destino' => 'required|numeric|digits:4|min:2026'
++            'anio_destino' => 'required|numeric|digits:4|min:2026',
+         ]);
+ 
+-        $anio = $request->anio_destino;
++        $anio = (string) $request->anio_destino;
+ 
+         try {
+             // Log para auditoría
+-            Log::warning("El usuario " . auth()->user()->id . " inició la creación del ciclo $anio");
++            Log::warning('El usuario '.auth()->user()->id." inició la creación del ciclo {$anio}");
+ 
+-            // 3. Ejecutar el comando Artisan
+-            // Usamos call() que es síncrono (espera a que termine)
+-            Artisan::call('app:crear-nuevo-ciclo', ['year' => $anio]);
+-            
+-            // Capturar la salida del comando para mostrarla al usuario
++            // 3. Encolar (o ejecutar en modo sync) mediante el comando Artisan preservando requested-by
++            $exitCode = Artisan::call('app:crear-nuevo-ciclo', [
++                'year' => $anio,
++                '--requested-by' => auth()->id(),
++            ]);
+             $output = Artisan::output();
+ 
++            if ($exitCode !== 0) {
++                return redirect()->back()
++                    ->with('error', trim($output) !== '' ? trim($output) : "No se pudo iniciar la creación del ciclo escolar {$anio}.")
++                    ->with('console_output', nl2br(e($output)));
++            }
++
++            $queueTarget = app(SchoolDatabaseManager::class)->resolveHeavyQueueTarget();
++            $isSync = Config::get("queue.connections.{$queueTarget['connection']}.driver") === 'sync';
++            $message = $isSync
++                ? "¡Ciclo escolar {$anio} creado exitosamente!"
++                : "¡Creación del ciclo escolar {$anio} encolada correctamente!";
++
+             return redirect()->back()
+-                ->with('success', "¡Ciclo escolar $anio creado exitosamente!")
+-                ->with('console_output', nl2br($output));
++                ->with('success', $message)
++                ->with('console_output', nl2br(e($output)));
++        } catch (\Throwable $e) {
++            Log::error("Error creando ciclo {$anio}: ".$e->getMessage());
+ 
+-        } catch (\Exception $e) {
+-            Log::error("Error creando ciclo $anio: " . $e->getMessage());
+-            
+             return redirect()->back()
+-                ->with('error', "Ocurrió un error crítico: " . $e->getMessage());
++                ->with('error', 'Ocurrió un error crítico: '.$e->getMessage());
+         }
+     }
+ }
+diff --git a/app/Http/Controllers/administrador/informesController.php b/app/Http/Controllers/administrador/informesController.php
+index 3b0fd60..e0b0fc8 100644
+--- a/app/Http/Controllers/administrador/informesController.php
++++ b/app/Http/Controllers/administrador/informesController.php
+@@ -2,19 +2,11 @@
+ 
+ namespace App\Http\Controllers\administrador;
+ 
+-use App\Http\Controllers\Controller;
+-use Illuminate\Http\Request;
+-
+-use App\Models\Materia;
+-use App\Models\NotaFinalMateria;
+-use App\Models\NotaFinalCompetencia;
+-use App\Models\NotaRecuperacion;
+-use App\Models\Periodo;
+-use App\Models\Usuario;
+-use Illuminate\Support\Facades\DB;
+-use App\Services\getUserDataService;
+ use App\Exports\FacturacionExport;
+ use App\Exports\InformeMateriasReprobadasExport;
++use App\Http\Controllers\Controller;
++use App\Services\ExportDataService;
++use Illuminate\Http\Request;
+ use Maatwebsite\Excel\Facades\Excel;
+ 
+ class informesController extends Controller
+@@ -34,181 +26,18 @@ public function generarInforme($grado = null, $grupo = null, $materia = null, $p
+         $this->materia = $materia;
+         $this->periodoId = $periodoId;
+ 
+-
+-        if($tipoInforme == 'reprobados'){
++        if ($tipoInforme == 'reprobados') {
+             $this->materiasParaInforme = 3;
+         }
+ 
+-        // 1. Obtener el Periodo (1 Consulta)
+-        if(!$this->periodoId) {
+-            $periodo = Periodo::where('fecha_fin', '>', now())->first();
+-            if ($periodo) {
+-                $periodoId = $incluirPeriodoActual ? $periodo->id : ($periodo->id - 1);
+-            } else {
+-                $periodo = Periodo::orderBy('id', 'desc')->first();
+-                $periodoId = $periodo ? ($incluirPeriodoActual ? $periodo->id : ($periodo->id - 1)) : null;
+-            }
+-        }
+-
+-
+-        // Manejar si no hay periodo activo
+-        if (!$periodoId || $periodoId <= 0) {
+-            return [];
+-        }
+-
+-
+-
+-        $estudiantes = Usuario::select(
+-                'usuarios.id', 'usuarios.nombre', 'usuarios.apellido',
+-                'grados.id as gradoID', 'grados.grado',
+-                'grupos.id as grupoID', 'grupos.grupo'
+-            )
+-            ->join('model_has_roles', 'model_has_roles.model_id', '=', 'usuarios.id')
+-            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
+-            ->join('usuario_grado', 'usuario_grado.usuario_id', '=', 'usuarios.id') // ASUNCIÓN
+-            ->join('grados', 'usuario_grado.grado_id', '=', 'grados.id')
+-            ->join('grupos', 'usuario_grado.grupo_id', '=', 'grupos.id')
+-            ->where('roles.name', 'estudiante')
+-            ->where(function ($query) {
+-                if($this->grado){
+-                    $query->where('grados.id', $this->grado);
+-                }
+-                if($this->grupo){
+-                    $query->where('grupos.id', $this->grupo);
+-                }
+-            })
+-            ->get();
+-
+-        // 3. Obtener TODAS las materias que coincidan con el filtro
+-        $materiasColeccion = Materia::select('materias.id', 'base_materia.nombre_materia', 'materias.grado_id', 'materias.grupo_id')
+-            ->join('base_materia', 'base_materia.id', '=', 'materias.materia_id')
+-            ->where(function ($query) {
+-                if ($this->grado) {
+-                    $query->where('materias.grado_id', $this->grado);
+-                }
+-                if ($this->grupo) {
+-                    $query->where('materias.grupo_id', $this->grupo);
+-                }
+-                if ($this->materia) {
+-                    $query->where('base_materia.id', $this->materia);
+-                }
+-            })
+-            ->get();
+-
+-        // Obtener las IDs de las materias para el filtro
+-        $materiaIds = $materiasColeccion->pluck('id')->toArray();
+-
+-        // Si no hay materias o no hay estudiantes, retornamos vacío
+-        if (empty($materiaIds) || $estudiantes->isEmpty()) {
+-            return [];
+-        }
+-
+-        // Agrupar materias por "gradoID-grupoID" para búsqueda rápida por estudiante
+-        $materiasPorGradoGrupo = $materiasColeccion->groupBy(function ($materia) {
+-            return $materia->grado_id . '-' . $materia->grupo_id;
+-        });
+-
+-        // 4. Obtener TODAS las notas finales
+-        //    Agrupadas por estudiante y luego por materia para búsqueda rápida
+-        $notasFinales = NotaFinalMateria::select('nota_final', 'periodo_id', 'materia_id', 'estudiante_id')
+-            ->where(function ($query) use ($periodoId) {
+-                if(!$this->periodoId) {
+-                    $query->where('periodo_id', '<=', $periodoId);
+-                } else {
+-                    $query->where('periodo_id', '=', $this->periodoId);
+-                }
+-            })
+-            ->whereIn('materia_id', $materiaIds)
+-            ->get()
+-            ->groupBy('estudiante_id') // Agrupa por estudiante
+-            ->map(function ($notasEstudiante) {
+-                return $notasEstudiante->groupBy('materia_id'); // Luego agrupa por materia
+-            });
+-
+-        // 5. Obtener TODAS las notas de recuperación
+-        //    Agrupadas por estudiante, materia y finalmente por periodo_id
+-        $notasRecuperacion = NotaRecuperacion::select('nota_final', 'periodo_id', 'materia_id', 'estudiante_id')
+-            ->whereIn('materia_id', $materiaIds)
+-            ->get()
+-            ->groupBy('estudiante_id') // Agrupa por estudiante
+-            ->map(function ($notasEstudiante) {
+-                return $notasEstudiante->groupBy('materia_id') // Luego por materia
+-                    ->map(function ($notasMateria) {
+-                        return $notasMateria->keyBy('periodo_id'); // Clave por periodo para lookup O(1)
+-                    });
+-            });
+-
+-
+-        $informe = [];
+-
+-        // Bucle 1: Iterar sobre los estudiantes
+-        foreach ($estudiantes as $estudiante) {
+-            $materiasPerdidas = [];
+-
+-            // Obtener las materias del estudiante desde la colección
+-            $key = $estudiante->gradoID . '-' . $estudiante->grupoID;
+-            $materiasEstudiante = $materiasPorGradoGrupo->get($key, collect());
+-
+-            // Obtener todas las notas de este estudiante (búsqueda en memoria)
+-            $notasPorMateria = $notasFinales->get($estudiante->id, collect());
+-            $recuperacionesPorMateria = $notasRecuperacion->get($estudiante->id, collect());
+-
+-            // Bucle 2: Iterar sobre las materias
+-            foreach ($materiasEstudiante as $materia) {
+-
+-                // Obtener notas de esta materia (búsqueda en memoria)
+-                $notas = $notasPorMateria->get($materia->id, collect())->sortBy('periodo_id');
+-
+-                // Obtener recuperaciones (búsqueda en memoria)
+-                $recuperacion = $recuperacionesPorMateria->get($materia->id, collect());
+-
+-                if ($notas->isEmpty()) {
+-                    continue; // No hay notas para esta materia
+-                }
+-
+-                // --- Lógica de 'promedioFinal' integrada ---
+-                // lo cual es un error. Esta versión usa los números reales y formatea solo el resultado final.
+-                $sumaPromedio = 0;
+-
+-                foreach ($notas as $nota) {
+-                    $notaRecuperacion = $recuperacion->get($nota->periodo_id); // Búsqueda O(1)
+-
+-                    $notaFinalPeriodo = $nota->nota_final; // Es un número (float/int)
+-
+-                    if ($notaRecuperacion) {
+-                        $sumaPromedio += max($notaFinalPeriodo, $notaRecuperacion->nota_final);
+-                    } else {
+-                        $sumaPromedio += $notaFinalPeriodo;
+-                    }
+-                }
+-
+-                $promedioFinal = 0;
+-                if ($sumaPromedio > 0) {
+-                    $promedioFinal = $sumaPromedio / $notas->count();
+-                }
+-                // --- Fin de 'promedioFinal' ---
+-
+-                if ($promedioFinal < 6) {
+-                    $materiasPerdidas[] = [
+-                        'materia' => $materia->nombre_materia,
+-                        'promedio' => round($promedioFinal, 2) // Redondeamos el promedio final
+-                    ];
+-                }
+-            }
+-
+-            if (count($materiasPerdidas) >= $this->materiasParaInforme) {
+-                $informe[] = [
+-                    'estudiante' => $estudiante->nombre . ' ' . $estudiante->apellido,
+-                    'cantidad materias perdidas' => count($materiasPerdidas),
+-                    'grado' => $estudiante->grado, // Ya tenemos este dato, no más consultas
+-                    'grupo' => $estudiante->grupo, // Ya tenemos este dato, no más consultas
+-                    'materias' => $materiasPerdidas
+-                ];
+-            }
+-        }
+-
+-        // 6. Retornar la vista (Total de 5 consultas)
+-        return $informe;
++        return app(ExportDataService::class)->generarInformeMaterias(
++            $grado,
++            $grupo,
++            $materia,
++            $periodoId,
++            (string) $tipoInforme,
++            (bool) $incluirPeriodoActual,
++        );
+     }
+ 
+     public function informeFacturacionElectronica(){
+@@ -218,19 +47,7 @@ public function informeFacturacionElectronica(){
+ 
+     private function getFacturacionQuery()
+     {
+-        return DB::table('matricula_completada_info as info')
+-            ->join('usuario_facturacion as fact', 'fact.estudiante_id', '=', 'info.estudiante_id')
+-            ->join('usuarios', 'usuarios.id', '=', 'fact.acudiente_id')
+-            ->join('usuarios as estudiantes', 'estudiantes.id', '=', 'fact.estudiante_id')
+-            ->join('usuario_grado', 'usuario_grado.usuario_id', '=', 'estudiantes.id')
+-            ->join('grados', 'grados.id', '=', DB::raw('(usuario_grado.grado_id)+1'))
+-            ->leftJoin('usuario_contacto as contacto', function ($join) {
+-                $join->on('contacto.id', '=', DB::raw('(SELECT id FROM usuario_contacto WHERE usuario_id = usuarios.id ORDER BY id ASC LIMIT 1)'));
+-            })
+-            ->select('info.estudiante_id', 'info.updated_at as fecha_facturacion', 'fact.*',
+-            'usuarios.nombre as nombre_acudiente', 'usuarios.apellido as apellido_acudiente', 'usuarios.nuip as nuip_acudiente',
+-            'estudiantes.*', 'usuario_grado.*', 'grados.*', 'contacto.*')
+-            ->orderBy('info.estudiante_id');
++        return app(ExportDataService::class)->buildFacturacionQuery();
+     }
+ 
+     public function exportarFacturacion()
+diff --git a/app/Imports/UsersImport.php b/app/Imports/UsersImport.php
+index 7a4a2ec..4845dee 100644
+--- a/app/Imports/UsersImport.php
++++ b/app/Imports/UsersImport.php
+@@ -26,13 +26,20 @@ class UsersImport implements
+ 
+     public function __construct()
+     {
+-        $this->roles = Role::all()->keyBy("name");
+-        $this->grados = Grado::all()->keyBy("grado");
+-        $this->grupos = Grupo::all()->keyBy("grupo");
++        // Lookups cargados de forma diferida en collection() para compatibilidad con colas y SetDatabaseConnection.
++    }
++
++    protected function loadLookups(): void
++    {
++        $this->roles ??= Role::all()->keyBy('name');
++        $this->grados ??= Grado::all()->keyBy('grado');
++        $this->grupos ??= Grupo::all()->keyBy('grupo');
+     }
+ 
+     public function collection(Collection $rows)
+     {
++        $this->loadLookups();
++
+         foreach ($rows as $row) {
+             if (
+                 !isset($row["documento_estudiante"]) ||
+diff --git a/app/Jobs/CrearNuevoCicloJob.php b/app/Jobs/CrearNuevoCicloJob.php
+new file mode 100644
+index 0000000..ce511e7
+--- /dev/null
++++ b/app/Jobs/CrearNuevoCicloJob.php
+@@ -0,0 +1,89 @@
++<?php
++
++namespace App\Jobs;
++
++use App\Jobs\Middleware\SetSchoolDatabaseConnection;
++use App\Jobs\Middleware\WithoutSchoolCycleOverlapping;
++use App\Services\CrearNuevoCicloService;
++use DomainException;
++use Illuminate\Bus\Queueable;
++use Illuminate\Contracts\Queue\ShouldQueue;
++use Illuminate\Foundation\Bus\Dispatchable;
++use Illuminate\Queue\InteractsWithQueue;
++use Illuminate\Queue\SerializesModels;
++use Illuminate\Support\Facades\Log;
++use Throwable;
++
++class CrearNuevoCicloJob implements ShouldQueue
++{
++    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
++
++    public const LOCK_EXPIRES_AFTER = 1900;
++
++    public int $tries = 1;
++
++    public int $timeout = 1800;
++
++    public bool $failOnTimeout = true;
++
++    public function __construct(
++        public string $year,
++        public ?string $schoolDatabase = null,
++        public ?string $databaseConnection = null,
++        public ?int $requestedBy = null,
++    ) {}
++
++    /**
++     * @return array<int, object>
++     */
++    public function middleware(): array
++    {
++        return [
++            new WithoutSchoolCycleOverlapping($this->year, self::LOCK_EXPIRES_AFTER, $this->databaseConnection),
++            new SetSchoolDatabaseConnection($this->schoolDatabase, $this->databaseConnection),
++        ];
++    }
++
++    public function handle(CrearNuevoCicloService $service): void
++    {
++        $result = $service->ejecutar(
++            $this->year,
++            $this->schoolDatabase,
++            $this->databaseConnection,
++        );
++
++        if (! $result['success']) {
++            $error = $result['error'] ?? "No se pudo crear el ciclo escolar {$this->year}.";
++
++            Log::error('CrearNuevoCicloJob failed', [
++                'year' => $this->year,
++                'origen' => $result['origen'] ?? $this->schoolDatabase,
++                'destino' => $result['destino'] ?? $service->targetDatabaseName($this->year),
++                'requested_by' => $this->requestedBy,
++                'error' => $error,
++            ]);
++
++            throw new DomainException($error);
++        }
++
++        Log::info('CrearNuevoCicloJob completed', [
++            'year' => $this->year,
++            'origen' => $result['origen'] ?? $this->schoolDatabase,
++            'destino' => $result['destino'] ?? $service->targetDatabaseName($this->year),
++            'promocion' => $result['promocion'] ?? [],
++            'requested_by' => $this->requestedBy,
++        ]);
++    }
++
++    public function failed(Throwable $exception): void
++    {
++        Log::error('CrearNuevoCicloJob failed permanently', [
++            'year' => $this->year,
++            'origen' => $this->schoolDatabase,
++            'destino' => 'sgn'.$this->year,
++            'requested_by' => $this->requestedBy,
++            'exception' => $exception::class,
++            'error' => $exception->getMessage(),
++        ]);
++    }
++}
+diff --git a/app/Jobs/ExportarArchivoJob.php b/app/Jobs/ExportarArchivoJob.php
+new file mode 100644
+index 0000000..751ff1d
+--- /dev/null
++++ b/app/Jobs/ExportarArchivoJob.php
+@@ -0,0 +1,91 @@
++<?php
++
++namespace App\Jobs;
++
++use App\Jobs\Middleware\SetSchoolDatabaseConnection;
++use App\Services\ImportExportQueueService;
++use Illuminate\Bus\Queueable;
++use Illuminate\Contracts\Queue\ShouldQueue;
++use Illuminate\Foundation\Bus\Dispatchable;
++use Illuminate\Queue\InteractsWithQueue;
++use Illuminate\Queue\SerializesModels;
++use Illuminate\Support\Facades\Log;
++use Throwable;
++
++class ExportarArchivoJob implements ShouldQueue
++{
++    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
++
++    public int $tries = 1;
++
++    public int $timeout = 300;
++
++    public bool $failOnTimeout = true;
++
++    /**
++     * @param  array<string, mixed>  $filters
++     */
++    public function __construct(
++        public string $tipo,
++        public array $filters,
++        public string $outputPath,
++        public string $formato = 'xlsx',
++        public string $disk = ImportExportQueueService::DEFAULT_DISK,
++        public ?string $schoolDatabase = null,
++        public ?string $databaseConnection = null,
++        public ?int $requestedBy = null,
++        public ?string $transferId = null,
++    ) {}
++
++    /**
++     * @return array<int, object>
++     */
++    public function middleware(): array
++    {
++        return [
++            new SetSchoolDatabaseConnection($this->schoolDatabase, $this->databaseConnection),
++        ];
++    }
++
++    public function handle(ImportExportQueueService $service): void
++    {
++        $storedPath = $service->ejecutarExportacion(
++            $this->tipo,
++            $this->filters,
++            $this->outputPath,
++            $this->formato,
++            $this->disk,
++        );
++
++        $service->actualizarEstadoTransferencia($this->transferId, 'completed');
++
++        Log::info('ExportarArchivoJob completed', [
++            'transfer_id' => $this->transferId,
++            'tipo' => $this->tipo,
++            'path' => $storedPath,
++            'formato' => $this->formato,
++            'disk' => $this->disk,
++            'school_database' => $this->schoolDatabase,
++            'requested_by' => $this->requestedBy,
++        ]);
++    }
++
++    public function failed(Throwable $exception): void
++    {
++        app(ImportExportQueueService::class)->actualizarEstadoTransferencia(
++            $this->transferId,
++            'failed',
++            $exception->getMessage(),
++        );
++
++        Log::error('ExportarArchivoJob failed', [
++            'transfer_id' => $this->transferId,
++            'tipo' => $this->tipo,
++            'formato' => $this->formato,
++            'disk' => $this->disk,
++            'school_database' => $this->schoolDatabase,
++            'requested_by' => $this->requestedBy,
++            'error' => $exception->getMessage(),
++        ]);
++    }
++}
+diff --git a/app/Jobs/ImportarArchivoJob.php b/app/Jobs/ImportarArchivoJob.php
+new file mode 100644
+index 0000000..97718b6
+--- /dev/null
++++ b/app/Jobs/ImportarArchivoJob.php
+@@ -0,0 +1,120 @@
++<?php
++
++namespace App\Jobs;
++
++use App\Jobs\Middleware\SetSchoolDatabaseConnection;
++use App\Services\ImportExportQueueService;
++use Illuminate\Bus\Queueable;
++use Illuminate\Contracts\Queue\ShouldQueue;
++use Illuminate\Foundation\Bus\Dispatchable;
++use Illuminate\Queue\InteractsWithQueue;
++use Illuminate\Queue\SerializesModels;
++use Illuminate\Support\Facades\Log;
++use Illuminate\Support\Facades\Storage;
++use Throwable;
++
++class ImportarArchivoJob implements ShouldQueue
++{
++    use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
++
++    public int $tries = 1;
++
++    public int $timeout = 300;
++
++    public bool $failOnTimeout = true;
++
++    public function __construct(
++        public string $tipo,
++        public string $filePath,
++        public string $disk = ImportExportQueueService::DEFAULT_DISK,
++        public ?string $schoolDatabase = null,
++        public ?string $databaseConnection = null,
++        public ?int $requestedBy = null,
++        public bool $deleteAfterProcess = true,
++        public ?string $transferId = null,
++    ) {}
++
++    /**
++     * @return array<int, object>
++     */
++    public function middleware(): array
++    {
++        return [
++            new SetSchoolDatabaseConnection($this->schoolDatabase, $this->databaseConnection),
++        ];
++    }
++
++    public function handle(ImportExportQueueService $service): void
++    {
++        $service->ejecutarImportacion($this->tipo, $this->filePath, $this->disk);
++        $service->actualizarEstadoTransferencia($this->transferId, 'completed');
++
++        Log::info('ImportarArchivoJob completed', [
++            'transfer_id' => $this->transferId,
++            'tipo' => $this->tipo,
++            'disk' => $this->disk,
++            'school_database' => $this->schoolDatabase,
++            'requested_by' => $this->requestedBy,
++        ]);
++
++        $this->cleanupStagedFile();
++    }
++
++    public function failed(Throwable $exception): void
++    {
++        $failedPath = $this->preserveFailedFile();
++
++        app(ImportExportQueueService::class)->actualizarEstadoTransferencia(
++            $this->transferId,
++            'failed',
++            $exception->getMessage(),
++            $failedPath,
++        );
++
++        Log::error('ImportarArchivoJob failed', [
++            'transfer_id' => $this->transferId,
++            'tipo' => $this->tipo,
++            'disk' => $this->disk,
++            'failed_path' => $failedPath,
++            'school_database' => $this->schoolDatabase,
++            'requested_by' => $this->requestedBy,
++            'error' => $exception->getMessage(),
++        ]);
++    }
++
++    private function cleanupStagedFile(): void
++    {
++        if (! $this->deleteAfterProcess) {
++            return;
++        }
++
++        try {
++            Storage::disk($this->disk)->delete($this->filePath);
++        } catch (Throwable) {
++            // Do not fail job completion on temp file cleanup
++        }
++    }
++
++    private function preserveFailedFile(): ?string
++    {
++        try {
++            $storage = Storage::disk($this->disk);
++            if (! $storage->exists($this->filePath)) {
++                return null;
++            }
++
++            $targetPath = ImportExportQueueService::IMPORTS_FAILED_PREFIX.basename($this->filePath);
++            if ($targetPath === $this->filePath) {
++                return $this->filePath;
++            }
++
++            if ($storage->move($this->filePath, $targetPath)) {
++                return $targetPath;
++            }
++
++            return $this->filePath;
++        } catch (Throwable) {
++            return null;
++        }
++    }
++}
+diff --git a/app/Jobs/Middleware/SetSchoolDatabaseConnection.php b/app/Jobs/Middleware/SetSchoolDatabaseConnection.php
+new file mode 100644
+index 0000000..12e56ba
+--- /dev/null
++++ b/app/Jobs/Middleware/SetSchoolDatabaseConnection.php
+@@ -0,0 +1,43 @@
++<?php
++
++namespace App\Jobs\Middleware;
++
++use App\Services\SchoolDatabaseManager;
++use Closure;
++
++class SetSchoolDatabaseConnection
++{
++    public function __construct(
++        private readonly ?string $database = null,
++        private readonly ?string $connection = null,
++        private readonly bool $verifySchema = true,
++    ) {}
++
++    public function handle(object $job, Closure $next): void
++    {
++        $databaseManager = app(SchoolDatabaseManager::class);
++        $targetDatabase = $this->database ?? (property_exists($job, 'schoolDatabase') ? $job->schoolDatabase : null);
++        $connectionName = $this->connection ?? (property_exists($job, 'databaseConnection') ? $job->databaseConnection : null);
++
++        if (! is_string($targetDatabase) || $targetDatabase === '') {
++            $next($job);
++
++            return;
++        }
++
++        if (! $databaseManager->isSchoolConnection($connectionName)) {
++            $next($job);
++
++            return;
++        }
++
++        $databaseManager->runOnDatabase(
++            $targetDatabase,
++            static function () use ($job, $next): void {
++                $next($job);
++            },
++            $connectionName,
++            $this->verifySchema,
++        );
++    }
++}
+diff --git a/app/Jobs/Middleware/WithoutSchoolCycleOverlapping.php b/app/Jobs/Middleware/WithoutSchoolCycleOverlapping.php
+new file mode 100644
+index 0000000..1f0ee73
+--- /dev/null
++++ b/app/Jobs/Middleware/WithoutSchoolCycleOverlapping.php
+@@ -0,0 +1,45 @@
++<?php
++
++namespace App\Jobs\Middleware;
++
++use App\Services\SchoolDatabaseManager;
++use Closure;
++use Illuminate\Support\Facades\Log;
++
++class WithoutSchoolCycleOverlapping
++{
++    public function __construct(
++        private readonly string $year,
++        private readonly int $expiresAfter = 1900,
++        private readonly ?string $connection = null,
++    ) {}
++
++    public function handle(object $job, Closure $next): void
++    {
++        $store = app(SchoolDatabaseManager::class)->schemaCacheRepository($this->connection);
++        $lockKey = 'school-cycle-overlap:'.$this->year;
++
++        if (! method_exists($store->getStore(), 'lock')) {
++            $next($job);
++
++            return;
++        }
++
++        $lock = $store->lock($lockKey, $this->expiresAfter);
++
++        if (! $lock->get()) {
++            Log::warning('CrearNuevoCicloJob omitido por ejecución concurrente activa para el mismo año', [
++                'year' => $this->year,
++                'lock_key' => $lockKey,
++            ]);
++
++            return;
++        }
++
++        try {
++            $next($job);
++        } finally {
++            $lock->release();
++        }
++    }
++}
+diff --git a/app/Services/CrearNuevoCicloService.php b/app/Services/CrearNuevoCicloService.php
+new file mode 100644
+index 0000000..efddeed
+--- /dev/null
++++ b/app/Services/CrearNuevoCicloService.php
+@@ -0,0 +1,464 @@
++<?php
++
++namespace App\Services;
++
++use App\Jobs\CrearNuevoCicloJob;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Log;
++use Illuminate\Support\Facades\Process;
++use Illuminate\Support\Facades\Schema;
++use Throwable;
++
++class CrearNuevoCicloService
++{
++    public const PROCESS_TIMEOUT_SECONDS = 1700;
++
++    /**
++     * @var array<int, string>
++     */
++    public const TABLAS_PARA_LIMPIAR = [
++        'notas',
++        'notas_finales_materias',
++        'notas_finales_competencias',
++        'notas_recuperaciones',
++        'actividades',
++        'competencias',
++        'materias',
++        'materia_has_competencia',
++        'pago_matricula',
++        'usuario_estado_pago',
++        'usuarios_promovidos',
++        'usuario_bloqueado',
++        'matricula_completada_info',
++        'comentarios_estudiante_periodo',
++        'usuario_facturacion',
++        'jobs',
++        'failed_jobs',
++        'job_batches',
++        'sessions',
++    ];
++
++    private SchoolDatabaseManager $databaseManager;
++
++    private int $processTimeoutSeconds;
++
++    public function __construct(
++        ?SchoolDatabaseManager $databaseManager = null,
++        int $processTimeoutSeconds = self::PROCESS_TIMEOUT_SECONDS,
++    ) {
++        $this->databaseManager = $databaseManager ?? app(SchoolDatabaseManager::class);
++        $this->processTimeoutSeconds = max(1, $processTimeoutSeconds);
++    }
++
++    public function isValidYear(string $year): bool
++    {
++        return (bool) preg_match('/^\d{4}$/', $year);
++    }
++
++    public function targetDatabaseName(string $year): string
++    {
++        return 'sgn'.$year;
++    }
++
++    /**
++     * Resolve connection name and origin database for cycle creation.
++     *
++     * @return array{connection: string, origin: string}
++     */
++    public function resolveOriginContext(?string $originDatabase = null, ?string $connectionName = null): array
++    {
++        $connection = ($connectionName !== null && $connectionName !== '')
++            ? $connectionName
++            : $this->databaseManager->resolveConnectionName();
++
++        $origin = ($originDatabase !== null && $originDatabase !== '')
++            ? $originDatabase
++            : (DB::connection($connection)->getDatabaseName()
++                ?: $this->databaseManager->resolveConnectionParameters($connection)['database']);
++
++        return [
++            'connection' => $connection,
++            'origin' => (string) $origin,
++        ];
++    }
++
++    public function schemaExists(string $databaseName, string $connectionName): bool
++    {
++        $exists = DB::connection($connectionName)->select(
++            'SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?',
++            [$databaseName]
++        );
++
++        return ! empty($exists);
++    }
++
++    /**
++     * Validate parameters and enqueue CrearNuevoCicloJob with worker-safe school database context.
++     *
++     * @return array{queued: bool, error?: string, origen?: string, destino?: string, connection?: string}
++     */
++    public function encolar(
++        string $newYear,
++        ?string $originDatabase = null,
++        ?string $connectionName = null,
++        ?int $requestedBy = null,
++    ): array {
++        if (! $this->isValidYear($newYear)) {
++            return [
++                'queued' => false,
++                'error' => 'Año escolar inválido. Debe ser un año numérico de 4 dígitos.',
++            ];
++        }
++
++        $context = $this->resolveOriginContext($originDatabase, $connectionName);
++        $connection = $context['connection'];
++        $dbOrigen = $context['origin'];
++
++        if ($dbOrigen === '' || ! preg_match('/^[A-Za-z0-9_]+$/', $dbOrigen)) {
++            return [
++                'queued' => false,
++                'error' => 'No se pudo determinar la base de datos de origen desde la configuración.',
++            ];
++        }
++
++        $dbDestino = $this->targetDatabaseName($newYear);
++
++        if ($this->schemaExists($dbDestino, $connection)) {
++            return [
++                'queued' => false,
++                'error' => "¡La base de datos {$dbDestino} ya existe! Proceso abortado para evitar borrar datos.",
++            ];
++        }
++
++        $queueTarget = $this->databaseManager->resolveHeavyQueueTarget();
++
++        $this->databaseManager->dispatchOnQueueDatabase(
++            static function () use ($newYear, $dbOrigen, $connection, $requestedBy, $queueTarget): void {
++                $pending = CrearNuevoCicloJob::dispatch($newYear, $dbOrigen, $connection, $requestedBy);
++                $pending->onConnection($queueTarget['connection']);
++
++                if ($queueTarget['queue'] !== null) {
++                    $pending->onQueue($queueTarget['queue']);
++                }
++            },
++            $connection,
++            $queueTarget['connection'],
++        );
++
++        return [
++            'queued' => true,
++            'origen' => $dbOrigen,
++            'destino' => $dbDestino,
++            'connection' => $connection,
++            'queue_connection' => $queueTarget['connection'],
++            'queue' => $queueTarget['queue'],
++        ];
++    }
++
++    /**
++     * Execute full cycle creation: clone via Process (array args + MYSQL_PWD), truncate tables, promote students.
++     *
++     * @param  callable(string, string): void|null  $logger
++     * @return array{success: bool, error?: string, origen?: string, destino?: string, promocion?: array{excepcion: int, regular: int, sin_cambios: int}}
++     */
++    public function ejecutar(
++        string $newYear,
++        ?string $originDatabase = null,
++        ?string $connectionName = null,
++        ?callable $logger = null,
++    ): array {
++        $emit = static function (string $level, string $message) use ($logger): void {
++            if ($logger !== null) {
++                $logger($level, $message);
++            }
++        };
++
++        if (! $this->isValidYear($newYear)) {
++            $error = 'Año escolar inválido. Debe ser un año numérico de 4 dígitos.';
++            $emit('error', $error);
++
++            return ['success' => false, 'error' => $error];
++        }
++
++        $context = $this->resolveOriginContext($originDatabase, $connectionName);
++        $connection = $context['connection'];
++        $dbOrigen = $context['origin'];
++
++        if ($dbOrigen === '' || ! preg_match('/^[A-Za-z0-9_]+$/', $dbOrigen)) {
++            $error = 'No se pudo determinar la base de datos de origen desde la configuración.';
++            $emit('error', $error);
++
++            return ['success' => false, 'error' => $error];
++        }
++
++        $dbDestino = $this->targetDatabaseName($newYear);
++
++        $emit('info', "Iniciando proceso: {$dbOrigen} -> {$dbDestino}");
++
++        // 1. Verificar si ya existe
++        if ($this->schemaExists($dbDestino, $connection)) {
++            $error = "¡La base de datos {$dbDestino} ya existe! Proceso abortado para evitar borrar datos.";
++            $emit('error', $error);
++
++            return ['success' => false, 'error' => $error, 'origen' => $dbOrigen, 'destino' => $dbDestino];
++        }
++
++        // 2. Crear la nueva Base de Datos
++        $emit('info', "Creando base de datos {$dbDestino}...");
++        DB::connection($connection)->statement("CREATE DATABASE `{$dbDestino}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
++        $databaseCreated = true;
++
++        $switchedToDestino = false;
++        $foreignKeyChecksDisabled = false;
++        $cleanupCompleted = false;
++
++        try {
++            // 3. Clonar Estructura y Datos con Process (sin pipe de shell ni contraseña en argv)
++            $emit('info', 'Clonando tablas y datos (esto puede tardar unos segundos)...');
++
++            $cloneError = $this->cloneDatabase($connection, $dbOrigen, $dbDestino, $emit);
++            if ($cloneError !== null) {
++                return ['success' => false, 'error' => $cloneError, 'origen' => $dbOrigen, 'destino' => $dbDestino];
++            }
++
++            // 4. Conectarse a la NUEVA base de datos para limpiar
++            $emit('info', "Limpiando datos antiguos en {$dbDestino}...");
++
++            // Marcar antes de mutar configuración para garantizar restauración en finally si falla la reconexión
++            $switchedToDestino = true;
++            $this->databaseManager->switchDatabase($connection, $dbDestino);
++
++            // 5. Ejecutar Limpieza (Truncate)
++            DB::connection($connection)->statement('SET FOREIGN_KEY_CHECKS=0;');
++            $foreignKeyChecksDisabled = true;
++
++            foreach (self::TABLAS_PARA_LIMPIAR as $tabla) {
++                if (Schema::connection($connection)->hasTable($tabla)) {
++                    DB::connection($connection)->table($tabla)->truncate();
++                    $emit('line', " - Tabla {$tabla} limpiada.");
++                }
++            }
++
++            $emit('info', '4. Ejecutando promoción de estudiantes...');
++            $resultados = $this->promoverEstudiantes($connection);
++            $cleanupCompleted = true;
++        } finally {
++            if ($foreignKeyChecksDisabled) {
++                try {
++                    DB::connection($connection)->statement('SET FOREIGN_KEY_CHECKS=1;');
++                } catch (Throwable) {
++                    // No impedir la restauración de la conexión original si la sesión actual falló
++                }
++            }
++
++            if ($switchedToDestino) {
++                // Restaurar la conexión original (crítico para colas, CLI encadenado y Artisan::call desde HTTP)
++                $this->databaseManager->switchDatabase($connection, $dbOrigen);
++            }
++
++            if ($databaseCreated && ! $cleanupCompleted) {
++                try {
++                    DB::connection($connection)->statement("DROP DATABASE `{$dbDestino}`");
++                } catch (Throwable) {
++                    // No enmascarar la excepción original si falla el rollback del esquema parcial
++                }
++            }
++        }
++
++        // Invalidar caché solo cuando el nuevo ciclo quedó limpio, promovido y la conexión restaurada
++        $this->databaseManager->forgetSchemaCache($dbDestino, $connection);
++
++        $emit('info', '=== PROCESO COMPLETADO ===');
++        $emit('info', 'Resumen de Promoción:');
++        $emit('info', '- Promovidos por regla especial: '.$resultados['excepcion']);
++        $emit('info', '- Promovidos al siguiente grado: '.$resultados['regular']);
++        $emit('info', '- Sin cambios (Grado Máximo): '.$resultados['sin_cambios']);
++
++        return [
++            'success' => true,
++            'origen' => $dbOrigen,
++            'destino' => $dbDestino,
++            'promocion' => $resultados,
++        ];
++    }
++
++    /**
++     * @param  callable(string, string): void  $emit
++     */
++    private function cloneDatabase(
++        string $connectionName,
++        string $dbOrigen,
++        string $dbDestino,
++        callable $emit,
++    ): ?string {
++        $params = $this->databaseManager->resolveConnectionParameters($connectionName);
++
++        $connectionArgs = ['-h', $params['host']];
++        if ($params['port'] !== '') {
++            $connectionArgs[] = '-P';
++            $connectionArgs[] = $params['port'];
++        }
++        if ($params['unix_socket'] !== '') {
++            $connectionArgs[] = '-S';
++            $connectionArgs[] = $params['unix_socket'];
++        }
++        if ($params['username'] !== '') {
++            $connectionArgs[] = '-u';
++            $connectionArgs[] = $params['username'];
++        }
++
++        $env = $params['password'] !== '' ? ['MYSQL_PWD' => $params['password']] : [];
++
++        $dumpFile = tempnam(sys_get_temp_dir(), 'sgn_ciclo_');
++        if ($dumpFile === false) {
++            $error = 'No se pudo crear el archivo temporal para clonar la base de datos.';
++            $emit('error', $error);
++
++            return $error;
++        }
++
++        $stream = null;
++        $deadline = microtime(true) + $this->processTimeoutSeconds;
++
++        try {
++            $dumpCommand = array_merge(
++                ['mysqldump'],
++                $connectionArgs,
++                ['--routines', '--result-file='.$dumpFile, $dbOrigen]
++            );
++
++            $dumpResult = Process::timeout($this->processTimeoutSeconds)->env($env)->run($dumpCommand);
++
++            if ($dumpResult->failed()) {
++                $error = 'Error al exportar la base de datos origen con mysqldump. Verifica que mysqldump esté instalado y las credenciales sean correctas.';
++                $emit('error', $error);
++                $sanitizedError = $this->sanitizeProcessError($dumpResult->errorOutput(), $params['password']);
++                if ($sanitizedError !== '') {
++                    $emit('line', $sanitizedError);
++                    Log::error('CrearNuevoCiclo mysqldump failed', [
++                        'origen' => $dbOrigen,
++                        'destino' => $dbDestino,
++                        'exit_code' => $dumpResult->exitCode(),
++                        'stderr' => $sanitizedError,
++                    ]);
++                }
++
++                return $error;
++            }
++
++            $remainingSeconds = (int) floor($deadline - microtime(true));
++            if ($remainingSeconds < 1) {
++                $error = 'Se agotó el presupuesto de tiempo al clonar la base de datos antes de iniciar la importación con mysql.';
++                $emit('error', $error);
++                Log::error('CrearNuevoCiclo timeout budget exhausted before mysql import', [
++                    'origen' => $dbOrigen,
++                    'destino' => $dbDestino,
++                    'timeout_budget_seconds' => $this->processTimeoutSeconds,
++                ]);
++
++                return $error;
++            }
++
++            $stream = fopen($dumpFile, 'rb');
++            if ($stream === false) {
++                $error = 'No se pudo leer el archivo temporal de respaldo.';
++                $emit('error', $error);
++
++                return $error;
++            }
++
++            $importCommand = array_merge(['mysql'], $connectionArgs, [$dbDestino]);
++
++            $importResult = Process::timeout($remainingSeconds)->env($env)->input($stream)->run($importCommand);
++
++            if ($importResult->failed()) {
++                $error = 'Error al importar el respaldo en la nueva base de datos con mysql.';
++                $emit('error', $error);
++                $sanitizedError = $this->sanitizeProcessError($importResult->errorOutput(), $params['password']);
++                if ($sanitizedError !== '') {
++                    $emit('line', $sanitizedError);
++                    Log::error('CrearNuevoCiclo mysql import failed', [
++                        'origen' => $dbOrigen,
++                        'destino' => $dbDestino,
++                        'exit_code' => $importResult->exitCode(),
++                        'stderr' => $sanitizedError,
++                    ]);
++                }
++
++                return $error;
++            }
++
++            return null;
++        } finally {
++            if (is_resource($stream)) {
++                fclose($stream);
++            }
++
++            if (is_file($dumpFile)) {
++                @unlink($dumpFile);
++            }
++        }
++    }
++
++    private function sanitizeProcessError(string $errorOutput, string $password): string
++    {
++        $trimmed = trim($errorOutput);
++        if ($trimmed === '' || $password === '') {
++            return $trimmed;
++        }
++
++        return str_replace($password, '[REDACTED]', $trimmed);
++    }
++
++    /**
++     * @return array{excepcion: int, regular: int, sin_cambios: int}
++     */
++    private function promoverEstudiantes(string $connectionName = 'mysql'): array
++    {
++        $countExcepcion = 0;
++        $countGeneral = 0;
++        $countGraduados = 0;
++
++        // 1. Obtener ID del grado máximo (Asumimos que el ID más alto es el grado 11)
++        $maxGradoId = DB::connection($connectionName)->table('grados')->max('id');
++
++        // 2. Listado de excepciones (Repitentes o Promoción Anticipada)
++        $excepciones = DB::connection($connectionName)->table('usuarios_promovidos')->pluck('grado_destino', 'usuario_id');
++
++        // 3. Todos los estudiantes matriculados
++        $matriculas = DB::connection($connectionName)->table('usuario_grado')->get();
++
++        foreach ($matriculas as $matricula) {
++            $nuevoGrado = null;
++            $esGraduado = false;
++
++            if (isset($excepciones[$matricula->usuario_id])) {
++                $nuevoGrado = $excepciones[$matricula->usuario_id];
++                $countExcepcion++;
++            } elseif ($matricula->grado_id < $maxGradoId) {
++                $nuevoGrado = $matricula->grado_id + 1;
++                $countGeneral++;
++            } else {
++                $esGraduado = true;
++                $countGraduados++;
++            }
++
++            if ($nuevoGrado) {
++                DB::connection($connectionName)->table('usuario_grado')
++                    ->where('id', $matricula->id)
++                    ->update([
++                        'grado_id' => $nuevoGrado,
++                        'updated_at' => now(),
++                    ]);
++            } elseif ($esGraduado) {
++                DB::connection($connectionName)->table('usuario_grado')->delete($matricula->id);
++            }
++        }
++
++        return [
++            'excepcion' => $countExcepcion,
++            'regular' => $countGeneral,
++            'sin_cambios' => $countGraduados,
++        ];
++    }
++}
+diff --git a/app/Services/ExportDataService.php b/app/Services/ExportDataService.php
+new file mode 100644
+index 0000000..326bc3a
+--- /dev/null
++++ b/app/Services/ExportDataService.php
+@@ -0,0 +1,238 @@
++<?php
++
++namespace App\Services;
++
++use App\Models\Materia;
++use App\Models\NotaFinalMateria;
++use App\Models\NotaRecuperacion;
++use App\Models\Periodo;
++use App\Models\Usuario;
++use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
++use Illuminate\Database\Query\Builder as QueryBuilder;
++use Illuminate\Support\Facades\DB;
++
++class ExportDataService
++{
++    public const ROLE_ESTUDIANTE_ID = 2;
++
++    /**
++     * Build the base/filtered query for users DataTable and Excel export.
++     *
++     * @param  array<string, mixed>  $filters
++     */
++    public function buildUsuariosQuery(array $filters = []): EloquentBuilder
++    {
++        $query = Usuario::withoutGlobalScope('usuarioRetirado')
++            ->select(
++                'usuarios.id as id',
++                'usuarios.nombre as nombre',
++                'usuarios.apellido as apellido',
++                'usuarios.nuip as nuip',
++                'usuarios.correo as correo',
++                'grados.grado as grado',
++                'grupos.grupo as grupo',
++                'roles.name as role',
++            )
++            ->leftJoin('usuario_grado', 'usuario_grado.usuario_id', '=', 'usuarios.id')
++            ->leftJoin('grados', 'grados.id', '=', 'usuario_grado.grado_id')
++            ->leftJoin('grupos', 'grupos.id', '=', 'usuario_grado.grupo_id')
++            ->leftJoin('model_has_roles', 'model_has_roles.model_id', '=', 'usuarios.id')
++            ->leftJoin('roles', 'roles.id', '=', 'model_has_roles.role_id');
++
++        if (! empty($filters['grado'])) {
++            $query->where('grados.id', $filters['grado']);
++        }
++
++        if (! empty($filters['grupo'])) {
++            $query->where('grupos.id', $filters['grupo']);
++        }
++
++        if (! empty($filters['solo_estudiantes'])) {
++            $query->where('roles.id', self::ROLE_ESTUDIANTE_ID);
++        } elseif (! empty($filters['role'])) {
++            $query->where('roles.id', $filters['role']);
++        }
++
++        return $query;
++    }
++
++    /**
++     * Build the electronic billing query shared by DataTable and Excel export.
++     */
++    public function buildFacturacionQuery(): QueryBuilder
++    {
++        return DB::table('matricula_completada_info as info')
++            ->join('usuario_facturacion as fact', 'fact.estudiante_id', '=', 'info.estudiante_id')
++            ->join('usuarios', 'usuarios.id', '=', 'fact.acudiente_id')
++            ->join('usuarios as estudiantes', 'estudiantes.id', '=', 'fact.estudiante_id')
++            ->join('usuario_grado', 'usuario_grado.usuario_id', '=', 'estudiantes.id')
++            ->join('grados', 'grados.id', '=', DB::raw('(usuario_grado.grado_id)+1'))
++            ->leftJoin('usuario_contacto as contacto', function ($join) {
++                $join->on('contacto.id', '=', DB::raw('(SELECT id FROM usuario_contacto WHERE usuario_id = usuarios.id ORDER BY id ASC LIMIT 1)'));
++            })
++            ->select(
++                'info.estudiante_id',
++                'info.updated_at as fecha_facturacion',
++                'fact.*',
++                'usuarios.nombre as nombre_acudiente',
++                'usuarios.apellido as apellido_acudiente',
++                'usuarios.nuip as nuip_acudiente',
++                'estudiantes.*',
++                'usuario_grado.*',
++                'grados.*',
++                'contacto.*'
++            )
++            ->orderBy('info.estudiante_id');
++    }
++
++    /**
++     * Generate the failing subjects report shared by informesController and queued exports.
++     *
++     * @return array<int, array<string, mixed>>
++     */
++    public function generarInformeMaterias(
++        $grado = null,
++        $grupo = null,
++        $materia = null,
++        $periodoId = null,
++        string $tipoInforme = 'reprobados',
++        bool $incluirPeriodoActual = true,
++    ): array {
++        $materiasParaInforme = $tipoInforme === 'reprobados' ? 3 : 1;
++        $periodoFiltro = $periodoId;
++
++        if (! $periodoFiltro) {
++            $periodo = Periodo::where('fecha_fin', '>', now())->first();
++            if ($periodo) {
++                $periodoId = $incluirPeriodoActual ? $periodo->id : ($periodo->id - 1);
++            } else {
++                $periodo = Periodo::orderBy('id', 'desc')->first();
++                $periodoId = $periodo ? ($incluirPeriodoActual ? $periodo->id : ($periodo->id - 1)) : null;
++            }
++        }
++
++        if (! $periodoId || $periodoId <= 0) {
++            return [];
++        }
++
++        $estudiantes = Usuario::select(
++            'usuarios.id',
++            'usuarios.nombre',
++            'usuarios.apellido',
++            'grados.id as gradoID',
++            'grados.grado',
++            'grupos.id as grupoID',
++            'grupos.grupo'
++        )
++            ->join('model_has_roles', 'model_has_roles.model_id', '=', 'usuarios.id')
++            ->join('roles', 'roles.id', '=', 'model_has_roles.role_id')
++            ->join('usuario_grado', 'usuario_grado.usuario_id', '=', 'usuarios.id')
++            ->join('grados', 'usuario_grado.grado_id', '=', 'grados.id')
++            ->join('grupos', 'usuario_grado.grupo_id', '=', 'grupos.id')
++            ->where('roles.name', 'estudiante')
++            ->where(function ($query) use ($grado, $grupo) {
++                if ($grado) {
++                    $query->where('grados.id', $grado);
++                }
++                if ($grupo) {
++                    $query->where('grupos.id', $grupo);
++                }
++            })
++            ->get();
++
++        $materiasColeccion = Materia::select('materias.id', 'base_materia.nombre_materia', 'materias.grado_id', 'materias.grupo_id')
++            ->join('base_materia', 'base_materia.id', '=', 'materias.materia_id')
++            ->where(function ($query) use ($grado, $grupo, $materia) {
++                if ($grado) {
++                    $query->where('materias.grado_id', $grado);
++                }
++                if ($grupo) {
++                    $query->where('materias.grupo_id', $grupo);
++                }
++                if ($materia) {
++                    $query->where('base_materia.id', $materia);
++                }
++            })
++            ->get();
++
++        $materiaIds = $materiasColeccion->pluck('id')->toArray();
++
++        if (empty($materiaIds) || $estudiantes->isEmpty()) {
++            return [];
++        }
++
++        $materiasPorGradoGrupo = $materiasColeccion->groupBy(fn ($item) => $item->grado_id.'-'.$item->grupo_id);
++
++        $notasFinales = NotaFinalMateria::select('nota_final', 'periodo_id', 'materia_id', 'estudiante_id')
++            ->where(function ($query) use ($periodoFiltro, $periodoId) {
++                if (! $periodoFiltro) {
++                    $query->where('periodo_id', '<=', $periodoId);
++                } else {
++                    $query->where('periodo_id', '=', $periodoFiltro);
++                }
++            })
++            ->whereIn('materia_id', $materiaIds)
++            ->get()
++            ->groupBy('estudiante_id')
++            ->map(fn ($notasEstudiante) => $notasEstudiante->groupBy('materia_id'));
++
++        $notasRecuperacion = NotaRecuperacion::select('nota_final', 'periodo_id', 'materia_id', 'estudiante_id')
++            ->whereIn('materia_id', $materiaIds)
++            ->get()
++            ->groupBy('estudiante_id')
++            ->map(fn ($notasEstudiante) => $notasEstudiante->groupBy('materia_id')->map(fn ($notasMateria) => $notasMateria->keyBy('periodo_id')));
++
++        $informe = [];
++
++        foreach ($estudiantes as $estudiante) {
++            $materiasPerdidas = [];
++            $key = $estudiante->gradoID.'-'.$estudiante->grupoID;
++            $materiasEstudiante = $materiasPorGradoGrupo->get($key, collect());
++            $notasPorMateria = $notasFinales->get($estudiante->id, collect());
++            $recuperacionesPorMateria = $notasRecuperacion->get($estudiante->id, collect());
++
++            foreach ($materiasEstudiante as $materiaItem) {
++                $notas = $notasPorMateria->get($materiaItem->id, collect())->sortBy('periodo_id');
++                $recuperacion = $recuperacionesPorMateria->get($materiaItem->id, collect());
++
++                if ($notas->isEmpty()) {
++                    continue;
++                }
++
++                $sumaPromedio = 0;
++
++                foreach ($notas as $nota) {
++                    $notaRecuperacion = $recuperacion->get($nota->periodo_id);
++                    $notaFinalPeriodo = $nota->nota_final;
++
++                    if ($notaRecuperacion) {
++                        $sumaPromedio += max($notaFinalPeriodo, $notaRecuperacion->nota_final);
++                    } else {
++                        $sumaPromedio += $notaFinalPeriodo;
++                    }
++                }
++
++                $promedioFinal = $sumaPromedio > 0 ? ($sumaPromedio / $notas->count()) : 0;
++
++                if ($promedioFinal < 6) {
++                    $materiasPerdidas[] = [
++                        'materia' => $materiaItem->nombre_materia,
++                        'promedio' => round($promedioFinal, 2),
++                    ];
++                }
++            }
++
++            if (count($materiasPerdidas) >= $materiasParaInforme) {
++                $informe[] = [
++                    'estudiante' => $estudiante->nombre.' '.$estudiante->apellido,
++                    'cantidad materias perdidas' => count($materiasPerdidas),
++                    'grado' => $estudiante->grado,
++                    'grupo' => $estudiante->grupo,
++                    'materias' => $materiasPerdidas,
++                ];
++            }
++        }
++
++        return $informe;
++    }
++}
+diff --git a/app/Services/ImportExportQueueService.php b/app/Services/ImportExportQueueService.php
+new file mode 100644
+index 0000000..f23d00d
+--- /dev/null
++++ b/app/Services/ImportExportQueueService.php
+@@ -0,0 +1,531 @@
++<?php
++
++namespace App\Services;
++
++use App\Exports\FacturacionExport;
++use App\Exports\InformeMateriasReprobadasExport;
++use App\Exports\UsersExport;
++use App\Imports\ChangeGradeImport;
++use App\Imports\ChangePasswordImport;
++use App\Imports\UsersImport;
++use App\Imports\UsersImportTeachers;
++use App\Jobs\ExportarArchivoJob;
++use App\Jobs\ImportarArchivoJob;
++use Illuminate\Http\UploadedFile;
++use Illuminate\Support\Facades\Storage;
++use Illuminate\Support\Str;
++use InvalidArgumentException;
++use Maatwebsite\Excel\Excel as ExcelWriter;
++use Maatwebsite\Excel\Facades\Excel;
++use RuntimeException;
++use Throwable;
++
++class ImportExportQueueService
++{
++    public const IMPORT_USUARIOS = 'usuarios';
++
++    public const IMPORT_DOCENTES = 'docentes';
++
++    public const IMPORT_GRADOS = 'grados';
++
++    public const IMPORT_CONTRASENAS = 'contrasenas';
++
++    public const EXPORT_USUARIOS = 'usuarios';
++
++    public const EXPORT_FACTURACION = 'facturacion';
++
++    public const EXPORT_INFORME_MATERIAS = 'informe_materias';
++
++    public const DEFAULT_DISK = 'local';
++
++    public const IMPORTS_QUEUED_PREFIX = 'imports/queued/';
++
++    public const IMPORTS_FAILED_PREFIX = 'imports/failed/';
++
++    public const EXPORTS_QUEUED_PREFIX = 'exports/queued/';
++
++    public const TRANSFER_CACHE_PREFIX = 'transfer_status:';
++
++    public const DEFAULT_TRANSFER_TTL_SECONDS = 3600;
++
++    private SchoolDatabaseManager $databaseManager;
++
++    private ExportDataService $exportDataService;
++
++    public function __construct(
++        ?SchoolDatabaseManager $databaseManager = null,
++        ?ExportDataService $exportDataService = null,
++    ) {
++        $this->databaseManager = $databaseManager ?? app(SchoolDatabaseManager::class);
++        $this->exportDataService = $exportDataService ?? app(ExportDataService::class);
++    }
++
++    /**
++     * Stage uploaded file (if needed) and enqueue an Excel/CSV import job with school DB context.
++     *
++     * @return array{queued: bool, id: string, tipo: string, path: string, disk: string, school_database: ?string}
++     */
++    public function encolarImportacion(
++        string $tipo,
++        UploadedFile|string $file,
++        ?string $disk = null,
++        ?int $requestedBy = null,
++        ?bool $deleteAfterProcess = null,
++    ): array {
++        $this->assertValidImportType($tipo);
++
++        $targetDisk = ($disk !== null && $disk !== '') ? $disk : self::DEFAULT_DISK;
++
++        if ($file instanceof UploadedFile) {
++            $extension = strtolower((string) ($file->getClientOriginalExtension() ?: $file->extension() ?: ''));
++            if (! in_array($extension, ['xlsx', 'csv'], true)) {
++                throw new InvalidArgumentException("Extensión de archivo no permitida para importación: {$extension}");
++            }
++
++            $filename = Str::uuid()->toString().'.'.$extension;
++            $storedPath = Storage::disk($targetDisk)->putFileAs(rtrim(self::IMPORTS_QUEUED_PREFIX, '/'), $file, $filename);
++
++            if (! is_string($storedPath) || $storedPath === '') {
++                throw new RuntimeException('No se pudo almacenar el archivo temporal para la importación en cola.');
++            }
++
++            $shouldDelete = $deleteAfterProcess ?? true;
++        } else {
++            $storedPath = $this->sanitizeRelativePath($file, self::IMPORTS_QUEUED_PREFIX, ['xlsx', 'csv']);
++            $shouldDelete = $deleteAfterProcess ?? false;
++        }
++
++        $context = $this->resolveDatabaseContext();
++        $transferId = Str::uuid()->toString();
++        $queueTarget = $this->databaseManager->resolveHeavyQueueTarget();
++
++        $this->registrarEstadoTransferencia(
++            $transferId,
++            'import',
++            $tipo,
++            $requestedBy,
++            $context['database'],
++            $targetDisk,
++            $storedPath,
++        );
++
++        $stagedNewFile = $file instanceof UploadedFile;
++
++        try {
++            $this->databaseManager->dispatchOnQueueDatabase(
++                static function () use ($tipo, $storedPath, $targetDisk, $context, $requestedBy, $shouldDelete, $transferId, $queueTarget): void {
++                    $pending = ImportarArchivoJob::dispatch(
++                        $tipo,
++                        $storedPath,
++                        $targetDisk,
++                        $context['database'],
++                        $context['connection'],
++                        $requestedBy,
++                        $shouldDelete,
++                        $transferId,
++                    );
++                    $pending->onConnection($queueTarget['connection']);
++
++                    if ($queueTarget['queue'] !== null) {
++                        $pending->onQueue($queueTarget['queue']);
++                    }
++                },
++                $context['connection'],
++                $queueTarget['connection'],
++            );
++        } catch (Throwable $e) {
++            if ($stagedNewFile) {
++                try {
++                    Storage::disk($targetDisk)->delete($storedPath);
++                } catch (Throwable) {
++                    // Do not mask original dispatch failure during staged file cleanup
++                }
++            }
++
++            $this->actualizarEstadoTransferencia($transferId, 'failed', $e->getMessage());
++
++            throw $e;
++        }
++
++        return [
++            'queued' => true,
++            'id' => $transferId,
++            'tipo' => $tipo,
++            'path' => $storedPath,
++            'disk' => $targetDisk,
++            'school_database' => $context['database'],
++        ];
++    }
++
++    /**
++     * Enqueue an Excel/CSV export job using only serializable filter payloads and school DB context.
++     *
++     * @param  array<string, mixed>  $filters
++     * @return array{queued: bool, id: string, tipo: string, path: string, formato: string, disk: string, school_database: ?string}
++     */
++    public function encolarExportacion(
++        string $tipo,
++        array $filters = [],
++        string $formato = 'xlsx',
++        ?string $disk = null,
++        ?int $requestedBy = null,
++        ?string $outputPath = null,
++    ): array {
++        $this->assertValidExportType($tipo);
++
++        $normalizedFormat = strtolower($formato) === 'csv' ? 'csv' : 'xlsx';
++        $targetDisk = ($disk !== null && $disk !== '') ? $disk : self::DEFAULT_DISK;
++        $path = ($outputPath !== null && $outputPath !== '')
++            ? $this->sanitizeRelativePath($outputPath, self::EXPORTS_QUEUED_PREFIX, ['xlsx', 'csv'])
++            : sprintf(
++                '%s%s_%s_%s.%s',
++                self::EXPORTS_QUEUED_PREFIX,
++                $tipo,
++                date('Ymd_His'),
++                substr(Str::uuid()->toString(), 0, 8),
++                $normalizedFormat
++            );
++
++        $context = $this->resolveDatabaseContext();
++        $transferId = Str::uuid()->toString();
++        $queueTarget = $this->databaseManager->resolveHeavyQueueTarget();
++
++        $this->registrarEstadoTransferencia(
++            $transferId,
++            'export',
++            $tipo,
++            $requestedBy,
++            $context['database'],
++            $targetDisk,
++            $path,
++            $normalizedFormat,
++        );
++
++        try {
++            $this->databaseManager->dispatchOnQueueDatabase(
++                static function () use ($tipo, $filters, $path, $normalizedFormat, $targetDisk, $context, $requestedBy, $transferId, $queueTarget): void {
++                    $pending = ExportarArchivoJob::dispatch(
++                        $tipo,
++                        $filters,
++                        $path,
++                        $normalizedFormat,
++                        $targetDisk,
++                        $context['database'],
++                        $context['connection'],
++                        $requestedBy,
++                        $transferId,
++                    );
++                    $pending->onConnection($queueTarget['connection']);
++
++                    if ($queueTarget['queue'] !== null) {
++                        $pending->onQueue($queueTarget['queue']);
++                    }
++                },
++                $context['connection'],
++                $queueTarget['connection'],
++            );
++        } catch (Throwable $e) {
++            $this->actualizarEstadoTransferencia($transferId, 'failed', $e->getMessage());
++
++            throw $e;
++        }
++
++        return [
++            'queued' => true,
++            'id' => $transferId,
++            'tipo' => $tipo,
++            'path' => $path,
++            'formato' => $normalizedFormat,
++            'disk' => $targetDisk,
++            'school_database' => $context['database'],
++        ];
++    }
++
++    public function ejecutarImportacion(string $tipo, string $filePath, string $disk = self::DEFAULT_DISK): void
++    {
++        $this->assertValidImportType($tipo);
++        $safePath = $this->sanitizeRelativePath($filePath, self::IMPORTS_QUEUED_PREFIX, ['xlsx', 'csv']);
++
++        if (! Storage::disk($disk)->exists($safePath)) {
++            throw new RuntimeException("El archivo de importación no existe en el disco {$disk}: {$safePath}");
++        }
++
++        $import = $this->buildImport($tipo);
++        Excel::import($import, $safePath, $disk);
++    }
++
++    /**
++     * @param  array<string, mixed>  $filters
++     */
++    public function ejecutarExportacion(
++        string $tipo,
++        array $filters,
++        string $outputPath,
++        string $formato = 'xlsx',
++        string $disk = self::DEFAULT_DISK,
++    ): string {
++        $this->assertValidExportType($tipo);
++        $safePath = $this->sanitizeRelativePath($outputPath, self::EXPORTS_QUEUED_PREFIX, ['xlsx', 'csv']);
++
++        $writerType = strtolower($formato) === 'csv' ? ExcelWriter::CSV : ExcelWriter::XLSX;
++        $export = $this->buildExport($tipo, $filters);
++
++        $stored = Excel::store($export, $safePath, $disk, $writerType);
++
++        if ($stored === false) {
++            throw new RuntimeException("No se pudo guardar el archivo de exportación en {$disk}:{$safePath}");
++        }
++
++        return $safePath;
++    }
++
++    public function buildImport(string $tipo): object
++    {
++        return match ($tipo) {
++            self::IMPORT_USUARIOS => new UsersImport,
++            self::IMPORT_DOCENTES => new UsersImportTeachers,
++            self::IMPORT_GRADOS => new ChangeGradeImport(
++                app(CambiarGradoUsuarioService::class),
++                app(getPeriodoService::class),
++            ),
++            self::IMPORT_CONTRASENAS => new ChangePasswordImport,
++            default => throw new InvalidArgumentException("Tipo de importación no soportado: {$tipo}"),
++        };
++    }
++
++    /**
++     * @param  array<string, mixed>  $filters
++     */
++    public function buildExport(string $tipo, array $filters = []): object
++    {
++        return match ($tipo) {
++            self::EXPORT_USUARIOS => new UsersExport($this->exportDataService->buildUsuariosQuery($filters)),
++            self::EXPORT_FACTURACION => new FacturacionExport($this->exportDataService->buildFacturacionQuery()),
++            self::EXPORT_INFORME_MATERIAS => $this->buildInformeMateriasExport($filters),
++            default => throw new InvalidArgumentException("Tipo de exportación no soportado: {$tipo}"),
++        };
++    }
++
++    public function actualizarEstadoTransferencia(
++        ?string $transferId,
++        string $status,
++        ?string $error = null,
++        ?string $failedPath = null,
++    ): void {
++        if ($transferId === null || $transferId === '') {
++            return;
++        }
++
++        $cache = $this->databaseManager->schemaCacheRepository();
++        $key = self::TRANSFER_CACHE_PREFIX.$transferId;
++        $record = $cache->get($key);
++
++        if (! is_array($record)) {
++            return;
++        }
++
++        $record['status'] = $status;
++        $record['error'] = $error;
++        $record['updated_at'] = now()->toIso8601String();
++
++        if ($failedPath !== null) {
++            $record['failed_path'] = $failedPath;
++        }
++
++        $cache->put($key, $record, self::DEFAULT_TRANSFER_TTL_SECONDS);
++    }
++
++    /**
++     * Retrieve public transfer status without exposing internal filesystem paths.
++     *
++     * @return array{id: string, operation: string, tipo: string, status: string, school_database: ?string, formato: ?string, error: ?string, created_at: string, expires_at: string}|null
++     */
++    public function obtenerEstadoTransferencia(string $transferId, ?int $requestedBy = null): ?array
++    {
++        $record = $this->databaseManager->schemaCacheRepository()->get(self::TRANSFER_CACHE_PREFIX.$transferId);
++
++        if (! is_array($record)) {
++            return null;
++        }
++
++        if ($requestedBy !== null && ($record['requested_by'] ?? null) !== $requestedBy) {
++            return null;
++        }
++
++        return [
++            'id' => (string) $record['id'],
++            'operation' => (string) $record['operation'],
++            'tipo' => (string) $record['tipo'],
++            'status' => (string) $record['status'],
++            'school_database' => $record['school_database'] ?? null,
++            'formato' => $record['formato'] ?? null,
++            'error' => $record['error'] ?? null,
++            'created_at' => (string) $record['created_at'],
++            'expires_at' => (string) $record['expires_at'],
++        ];
++    }
++
++    /**
++     * Remove expired queued export, failed import, and orphaned queued import files from disk.
++     */
++    public function limpiarArchivosExpirados(
++        string $disk = self::DEFAULT_DISK,
++        int $ttlSeconds = self::DEFAULT_TRANSFER_TTL_SECONDS,
++    ): int {
++        $storage = Storage::disk($disk);
++        $cutoff = time() - max(1, $ttlSeconds);
++        $orphanImportCutoff = time() - max(self::DEFAULT_TRANSFER_TTL_SECONDS, $ttlSeconds);
++        $deleted = 0;
++
++        $directories = [
++            rtrim(self::EXPORTS_QUEUED_PREFIX, '/') => $cutoff,
++            rtrim(self::IMPORTS_FAILED_PREFIX, '/') => $cutoff,
++            rtrim(self::IMPORTS_QUEUED_PREFIX, '/') => $orphanImportCutoff,
++        ];
++
++        foreach ($directories as $directory => $directoryCutoff) {
++            if (! $storage->exists($directory)) {
++                continue;
++            }
++
++            foreach ($storage->files($directory) as $file) {
++                if ($storage->lastModified($file) <= $directoryCutoff && $storage->delete($file)) {
++                    $deleted++;
++                }
++            }
++        }
++
++        return $deleted;
++    }
++
++    /**
++     * Validate a storage path against traversal, absolute paths, prefix, and extension allowlists.
++     *
++     * @param  array<int, string>  $allowedExtensions
++     */
++    public function sanitizeRelativePath(string $path, string $allowedPrefix, array $allowedExtensions): string
++    {
++        $normalized = str_replace('\\', '/', trim($path));
++
++        if (
++            $normalized === ''
++            || str_contains($normalized, "\0")
++            || str_starts_with($normalized, '/')
++            || preg_match('/^[A-Za-z]:\//', $normalized) === 1
++            || str_contains($normalized, '..')
++            || ! str_starts_with($normalized, $allowedPrefix)
++        ) {
++            throw new InvalidArgumentException("Ruta de archivo no permitida: {$path}");
++        }
++
++        $relativeName = substr($normalized, strlen($allowedPrefix));
++        if ($relativeName === '' || str_contains($relativeName, '/') || ! preg_match('/^[A-Za-z0-9._-]+$/', $relativeName)) {
++            throw new InvalidArgumentException("Nombre de archivo no permitido: {$path}");
++        }
++
++        $extension = strtolower(pathinfo($relativeName, PATHINFO_EXTENSION));
++        if (! in_array($extension, $allowedExtensions, true)) {
++            throw new InvalidArgumentException("Extensión de archivo no permitida: {$extension}");
++        }
++
++        return $normalized;
++    }
++
++    /**
++     * @param  array<string, mixed>  $filters
++     */
++    private function buildInformeMateriasExport(array $filters): InformeMateriasReprobadasExport
++    {
++        if (isset($filters['informe']) && is_array($filters['informe'])) {
++            return new InformeMateriasReprobadasExport($filters['informe']);
++        }
++
++        $informe = $this->exportDataService->generarInformeMaterias(
++            $filters['grado'] ?? null,
++            $filters['grupo'] ?? null,
++            $filters['materia'] ?? null,
++            $filters['periodo_id'] ?? null,
++            (string) ($filters['tipo_informe'] ?? 'materia'),
++            (bool) ($filters['incluir_periodo_actual'] ?? true),
++        );
++
++        return new InformeMateriasReprobadasExport($informe);
++    }
++
++    private function registrarEstadoTransferencia(
++        string $transferId,
++        string $operation,
++        string $tipo,
++        ?int $requestedBy,
++        ?string $schoolDatabase,
++        string $disk,
++        string $path,
++        ?string $formato = null,
++    ): void {
++        $now = now();
++        $record = [
++            'id' => $transferId,
++            'operation' => $operation,
++            'tipo' => $tipo,
++            'status' => 'queued',
++            'requested_by' => $requestedBy,
++            'school_database' => $schoolDatabase,
++            'disk' => $disk,
++            'path' => $path,
++            'formato' => $formato,
++            'error' => null,
++            'created_at' => $now->toIso8601String(),
++            'updated_at' => $now->toIso8601String(),
++            'expires_at' => $now->copy()->addSeconds(self::DEFAULT_TRANSFER_TTL_SECONDS)->toIso8601String(),
++        ];
++
++        $this->databaseManager->schemaCacheRepository()->put(
++            self::TRANSFER_CACHE_PREFIX.$transferId,
++            $record,
++            self::DEFAULT_TRANSFER_TTL_SECONDS,
++        );
++    }
++
++    /**
++     * @return array{connection: ?string, database: ?string}
++     */
++    private function resolveDatabaseContext(): array
++    {
++        if (! $this->databaseManager->isSchoolConnection()) {
++            return [
++                'connection' => null,
++                'database' => null,
++            ];
++        }
++
++        $connection = $this->databaseManager->resolveConnectionName();
++
++        return [
++            'connection' => $connection,
++            'database' => $this->databaseManager->resolveCurrentDatabase($connection),
++        ];
++    }
++
++    private function assertValidImportType(string $tipo): void
++    {
++        if (! in_array($tipo, [
++            self::IMPORT_USUARIOS,
++            self::IMPORT_DOCENTES,
++            self::IMPORT_GRADOS,
++            self::IMPORT_CONTRASENAS,
++        ], true)) {
++            throw new InvalidArgumentException("Tipo de importación no soportado: {$tipo}");
++        }
++    }
++
++    private function assertValidExportType(string $tipo): void
++    {
++        if (! in_array($tipo, [
++            self::EXPORT_USUARIOS,
++            self::EXPORT_FACTURACION,
++            self::EXPORT_INFORME_MATERIAS,
++        ], true)) {
++            throw new InvalidArgumentException("Tipo de exportación no soportado: {$tipo}");
++        }
++    }
++}
+diff --git a/app/Services/SchoolDatabaseManager.php b/app/Services/SchoolDatabaseManager.php
+index 21f1dbc..78e90ce 100644
+--- a/app/Services/SchoolDatabaseManager.php
++++ b/app/Services/SchoolDatabaseManager.php
+@@ -7,6 +7,10 @@
+ use Illuminate\Support\Facades\Cache;
+ use Illuminate\Support\Facades\Config;
+ use Illuminate\Support\Facades\DB;
++use InvalidArgumentException;
++use RuntimeException;
++use Spatie\Permission\PermissionRegistrar;
++use Throwable;
+ 
+ class SchoolDatabaseManager
+ {
+@@ -164,6 +168,256 @@ public function schemaCacheRepository(?string $connection = null): CacheReposito
+         return Cache::store($defaultStore);
+     }
+ 
++    /**
++     * Determine whether the given (or default) connection uses a MySQL/MariaDB school driver.
++     */
++    public function isSchoolConnection(?string $connection = null): bool
++    {
++        $targetConnection = ($connection !== null && $connection !== '')
++            ? $connection
++            : (string) Config::get('database.default', 'mysql');
++
++        $driver = Config::get("database.connections.{$targetConnection}.driver");
++
++        return in_array($driver, ['mysql', 'mariadb'], true);
++    }
++
++    /**
++     * Resolve the currently active or configured database name for the given connection.
++     */
++    public function resolveCurrentDatabase(?string $connection = null): string
++    {
++        $connection ??= $this->resolveConnectionName();
++        $activeConnections = DB::getConnections();
++
++        if (isset($activeConnections[$connection])) {
++            $activeDatabase = (string) $activeConnections[$connection]->getDatabaseName();
++            if ($activeDatabase !== '') {
++                return $activeDatabase;
++            }
++        }
++
++        $configured = $this->resolveConnectionParameters($connection)['database'];
++
++        if ($configured !== '') {
++            return $configured;
++        }
++
++        return $this->resolveDefaultDatabase($connection);
++    }
++
++    /**
++     * Resolve the queue connection and queue name for heavy/long-running jobs so retry_after > timeout.
++     *
++     * @return array{connection: string, queue: ?string}
++     */
++    public function resolveHeavyQueueTarget(): array
++    {
++        $configuredHeavy = Config::get('queue.heavy_connection');
++        if (is_string($configuredHeavy) && $configuredHeavy !== '') {
++            $queueName = Config::get("queue.connections.{$configuredHeavy}.queue");
++
++            return [
++                'connection' => $configuredHeavy,
++                'queue' => is_string($queueName) && $queueName !== '' ? $queueName : null,
++            ];
++        }
++
++        $defaultConnection = (string) Config::get('queue.default', 'sync');
++
++        if ($defaultConnection === 'database' && is_array(Config::get('queue.connections.database_long'))) {
++            $queueName = Config::get('queue.connections.database_long.queue', 'heavy');
++
++            return [
++                'connection' => 'database_long',
++                'queue' => is_string($queueName) && $queueName !== '' ? $queueName : 'heavy',
++            ];
++        }
++
++        if ($defaultConnection === 'redis' && is_array(Config::get('queue.connections.redis_long'))) {
++            $queueName = Config::get('queue.connections.redis_long.queue', 'heavy');
++
++            return [
++                'connection' => 'redis_long',
++                'queue' => is_string($queueName) && $queueName !== '' ? $queueName : 'heavy',
++            ];
++        }
++
++        return [
++            'connection' => $defaultConnection,
++            'queue' => null,
++        ];
++    }
++
++    /**
++     * Execute a callback within the target school database and always restore the previous database.
++     */
++    public function runOnDatabase(
++        string $targetDatabase,
++        callable $callback,
++        ?string $connection = null,
++        bool $verifySchema = true,
++        bool $isolatePermissionsCache = true,
++    ): mixed {
++        $this->assertValidDatabaseName($targetDatabase);
++
++        $connection ??= $this->resolveConnectionName();
++        $previousDatabase = $this->resolveCurrentDatabase($connection);
++        $switched = false;
++        $previousPermissionCacheKey = null;
++
++        try {
++            if ($targetDatabase !== $previousDatabase) {
++                if ($verifySchema && ! $this->schemaExists($targetDatabase, $connection)) {
++                    throw new RuntimeException("La base de datos escolar {$targetDatabase} no existe.");
++                }
++
++                $switched = true;
++                $this->switchDatabase($connection, $targetDatabase);
++
++                if ($isolatePermissionsCache) {
++                    $previousPermissionCacheKey = $this->scopeSpatiePermissionCacheKey($targetDatabase);
++                }
++            }
++
++            return $callback();
++        } finally {
++            if ($switched && $previousDatabase !== '') {
++                $this->switchDatabase($connection, $previousDatabase);
++            }
++
++            if ($previousPermissionCacheKey !== null) {
++                $this->restoreSpatiePermissionCacheKey($previousPermissionCacheKey);
++            }
++        }
++    }
++
++    /**
++     * Ensure jobs dispatched onto a database-backed queue using the switchable school connection
++     * are enqueued into the immutable default school database where queue:work polls.
++     */
++    public function dispatchOnQueueDatabase(
++        callable $dispatcher,
++        ?string $connection = null,
++        ?string $queueConnection = null,
++    ): mixed {
++        $queueConnectionName = ($queueConnection !== null && $queueConnection !== '')
++            ? $queueConnection
++            : (string) Config::get('queue.default', 'sync');
++        $queueConfig = (array) Config::get("queue.connections.{$queueConnectionName}", []);
++
++        if (($queueConfig['driver'] ?? null) !== 'database') {
++            return $dispatcher();
++        }
++
++        $schoolConnection = $connection ?? $this->resolveConnectionName();
++        if (! $this->isSchoolConnection($schoolConnection)) {
++            return $dispatcher();
++        }
++
++        $queueDbConnection = $queueConfig['connection'] ?? null;
++        $effectiveQueueDbConnection = ($queueDbConnection === null || $queueDbConnection === '')
++            ? (string) Config::get('database.default', 'mysql')
++            : (string) $queueDbConnection;
++
++        if ($effectiveQueueDbConnection !== $schoolConnection) {
++            return $dispatcher();
++        }
++
++        $queueDatabase = $this->resolveQueueDatabase($schoolConnection);
++        $currentDatabase = $this->resolveCurrentDatabase($schoolConnection);
++
++        if ($queueDatabase === '' || $queueDatabase === $currentDatabase) {
++            return $dispatcher();
++        }
++
++        if (! $this->schemaExists($queueDatabase, $schoolConnection)) {
++            return $dispatcher();
++        }
++
++        return $this->runOnDatabase(
++            $queueDatabase,
++            $dispatcher,
++            $schoolConnection,
++            verifySchema: false,
++            isolatePermissionsCache: false,
++        );
++    }
++
++    /**
++     * Resolve the configured base database for queue storage without falling back to a speculative future year.
++     */
++    private function resolveQueueDatabase(string $connection): string
++    {
++        $configured = Config::get('database.default_school_database');
++        if (is_string($configured) && $configured !== '') {
++            return $configured;
++        }
++
++        $defaultUrl = Config::get('database.default_school_url');
++        if (is_string($defaultUrl) && $defaultUrl !== '') {
++            $parsedUrl = (new ConfigurationUrlParser)->parseConfiguration(['url' => $defaultUrl]);
++
++            if (! empty($parsedUrl['database']) && is_string($parsedUrl['database'])) {
++                return $parsedUrl['database'];
++            }
++        }
++
++        return $this->resolveConnectionParameters($connection)['database'];
++    }
++
++    /**
++     * Validate that a database schema name only contains safe identifier characters.
++     */
++    private function assertValidDatabaseName(string $databaseName): void
++    {
++        if (! preg_match('/^[A-Za-z0-9_]+$/', $databaseName)) {
++            throw new InvalidArgumentException("Nombre de base de datos escolar inválido: {$databaseName}");
++        }
++    }
++
++    /**
++     * Isolate Spatie PermissionRegistrar cache key per school database without purging the global shared cache.
++     */
++    private function scopeSpatiePermissionCacheKey(string $targetDatabase): ?string
++    {
++        if (! class_exists(PermissionRegistrar::class) || ! app()->bound(PermissionRegistrar::class)) {
++            return null;
++        }
++
++        try {
++            /** @var PermissionRegistrar $registrar */
++            $registrar = app(PermissionRegistrar::class);
++            $previousKey = $registrar->cacheKey;
++            $baseKey = (string) Config::get('permission.cache.key', 'spatie.permission.cache');
++            $registrar->cacheKey = "{$baseKey}:{$targetDatabase}";
++            $registrar->clearPermissionsCollection();
++
++            return $previousKey;
++        } catch (Throwable) {
++            return null;
++        }
++    }
++
++    /**
++     * Restore the previous Spatie PermissionRegistrar cache key and clear only in-memory permissions.
++     */
++    private function restoreSpatiePermissionCacheKey(string $previousKey): void
++    {
++        if (! class_exists(PermissionRegistrar::class) || ! app()->bound(PermissionRegistrar::class)) {
++            return;
++        }
++
++        try {
++            /** @var PermissionRegistrar $registrar */
++            $registrar = app(PermissionRegistrar::class);
++            $registrar->cacheKey = $previousKey;
++            $registrar->clearPermissionsCollection();
++        } catch (Throwable) {
++            // Do not mask database operations if permission registrar cleanup fails
++        }
++    }
++
+     /**
+      * Switch the target database only if it differs from the configured or active database.
+      * Reconnects only when a connection instance is already active.
+diff --git a/composer.json b/composer.json
+index 261fc19..b708630 100644
+--- a/composer.json
++++ b/composer.json
+@@ -62,7 +62,7 @@
+         ],
+         "dev": [
+             "Composer\\Config::disableProcessTimeout",
+-            "npx concurrently -c \"#93c5fd,#c4b5fd,#fdba74\" \"php artisan serve\" \"php artisan queue:listen --tries=1\" \"npm run dev\" --names='server,queue,vite'"
++            "npx concurrently -c \"#93c5fd,#c4b5fd,#fdba74\" \"php artisan serve\" \"php artisan queue:listen database_long --queue=heavy,default --tries=1 --timeout=1850\" \"npm run dev\" --names='server,queue,vite'"
+         ]
+     },
+     "extra": {
+diff --git a/config/queue.php b/config/queue.php
+index 116bd8d..473f777 100644
+--- a/config/queue.php
++++ b/config/queue.php
+@@ -15,6 +15,8 @@
+ 
+     'default' => env('QUEUE_CONNECTION', 'database'),
+ 
++    'heavy_connection' => env('HEAVY_QUEUE_CONNECTION'),
++
+     /*
+     |--------------------------------------------------------------------------
+     | Queue Connections
+@@ -43,6 +45,15 @@
+             'after_commit' => false,
+         ],
+ 
++        'database_long' => [
++            'driver' => 'database',
++            'connection' => env('DB_QUEUE_CONNECTION'),
++            'table' => env('DB_QUEUE_TABLE', 'jobs'),
++            'queue' => env('DB_LONG_QUEUE', 'heavy'),
++            'retry_after' => (int) env('DB_LONG_QUEUE_RETRY_AFTER', 1900),
++            'after_commit' => false,
++        ],
++
+         'beanstalkd' => [
+             'driver' => 'beanstalkd',
+             'host' => env('BEANSTALKD_QUEUE_HOST', 'localhost'),
+@@ -72,6 +83,15 @@
+             'after_commit' => false,
+         ],
+ 
++        'redis_long' => [
++            'driver' => 'redis',
++            'connection' => env('REDIS_QUEUE_CONNECTION', 'default'),
++            'queue' => env('REDIS_LONG_QUEUE', 'heavy'),
++            'retry_after' => (int) env('REDIS_LONG_QUEUE_RETRY_AFTER', 1900),
++            'block_for' => null,
++            'after_commit' => false,
++        ],
++
+     ],
+ 
+     /*
+diff --git a/tests/Unit/Console/CrearNuevoCicloTest.php b/tests/Unit/Console/CrearNuevoCicloTest.php
+index e03a9d6..af68ebf 100644
+--- a/tests/Unit/Console/CrearNuevoCicloTest.php
++++ b/tests/Unit/Console/CrearNuevoCicloTest.php
+@@ -2,15 +2,25 @@
+ 
+ namespace Tests\Unit\Console;
+ 
++use App\Jobs\CrearNuevoCicloJob;
++use App\Services\CrearNuevoCicloService;
+ use App\Services\SchoolDatabaseManager;
++use DomainException;
++use Illuminate\Pipeline\Pipeline;
++use Illuminate\Process\Exceptions\ProcessTimedOutException;
+ use Illuminate\Process\PendingProcess;
+ use Illuminate\Support\Collection;
+ use Illuminate\Support\Facades\Artisan;
+ use Illuminate\Support\Facades\Cache;
+ use Illuminate\Support\Facades\Config;
+ use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Log;
+ use Illuminate\Support\Facades\Process;
++use Illuminate\Support\Facades\Queue;
+ use RuntimeException;
++use Spatie\Permission\PermissionRegistrar;
++use Symfony\Component\Process\Exception\ProcessTimedOutException as SymfonyProcessTimedOutException;
++use Symfony\Component\Process\Process as SymfonyProcess;
+ use Tests\TestCase;
+ 
+ class CrearNuevoCicloTest extends TestCase
+@@ -91,15 +101,20 @@ public function test_clones_with_mysql_pwd_env_restores_connection_and_invalidat
+     {
+         Process::fake(fn () => Process::result(output: '', exitCode: 0));
+ 
+-        $this->fakeDb->existingTables = ['notas'];
++        $this->fakeDb->existingTables = ['notas', 'jobs', 'failed_jobs', 'job_batches', 'sessions'];
+ 
+         $manager = new SchoolDatabaseManager;
+         $cacheKey = $manager->schemaCacheKey('sgn2027', 'mysql');
+         Cache::store('array')->put($cacheKey, true, 300);
+ 
+         $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
++        $output = Artisan::output();
+ 
+         $this->assertSame(0, $exitCode);
++        // In sync mode (without --sync), detailed table cleanup and promotion output is preserved
++        $this->assertStringContainsString('Tabla notas limpiada.', $output);
++        $this->assertStringContainsString('Resumen de Promoción:', $output);
++        $this->assertStringContainsString('=== PROCESO COMPLETADO ===', $output);
+ 
+         // Password passed via MYSQL_PWD env, never exposed in command argv
+         Process::assertRan(function (PendingProcess $process): bool {
+@@ -125,7 +140,7 @@ public function test_clones_with_mysql_pwd_env_restores_connection_and_invalidat
+         });
+ 
+         // Connection restored back to origin and FK checks re-enabled
+-        $this->assertSame(['notas'], $this->fakeDb->truncatedTables);
++        $this->assertSame(['notas', 'jobs', 'failed_jobs', 'job_batches', 'sessions'], $this->fakeDb->truncatedTables);
+         $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
+         $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
+         $this->assertContains('SET FOREIGN_KEY_CHECKS=0;', $this->fakeDb->statements);
+@@ -135,7 +150,7 @@ public function test_clones_with_mysql_pwd_env_restores_connection_and_invalidat
+         $this->assertNull(Cache::store('array')->get($cacheKey));
+     }
+ 
+-    public function test_restores_origin_connection_in_finally_even_when_cleanup_and_fk_restore_throw(): void
++    public function test_restores_origin_connection_and_drops_partial_db_in_finally_when_cleanup_and_fk_restore_throw(): void
+     {
+         Process::fake(fn () => Process::result(output: '', exitCode: 0));
+ 
+@@ -157,11 +172,12 @@ public function test_restores_origin_connection_in_finally_even_when_cleanup_and
+         $this->assertTrue($caught, 'Original truncate exception must propagate without being masked by FK restore error');
+         $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
+         $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
++        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
+         // Cache must NOT have been invalidated because the process did not finish cleanly
+         $this->assertTrue(Cache::store('array')->get($cacheKey));
+     }
+ 
+-    public function test_restores_origin_config_when_reconnect_to_destination_fails(): void
++    public function test_restores_origin_config_and_drops_partial_db_when_reconnect_to_destination_fails(): void
+     {
+         Process::fake(fn () => Process::result(output: '', exitCode: 0));
+ 
+@@ -176,6 +192,314 @@ public function test_restores_origin_config_when_reconnect_to_destination_fails(
+ 
+         $this->assertTrue($caught);
+         $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
++    }
++
++    public function test_enqueues_crear_nuevo_ciclo_job_on_heavy_queue_with_requested_by_and_without_credentials(): void
++    {
++        Config::set('queue.default', 'database');
++        Queue::fake();
++        Process::fake();
++
++        $exitCode = Artisan::call('app:crear-nuevo-ciclo', [
++            'year' => '2027',
++            '--requested-by' => 77,
++        ]);
++
++        $this->assertSame(0, $exitCode);
++        Process::assertNothingRan();
++
++        Queue::assertPushedOn('heavy', CrearNuevoCicloJob::class, function (CrearNuevoCicloJob $job): bool {
++            $serialized = serialize($job);
++
++            return $job->year === '2027'
++                && $job->schoolDatabase === 'sgn2026'
++                && $job->databaseConnection === 'mysql'
++                && $job->requestedBy === 77
++                && $job->connection === 'database_long'
++                && $job->tries === 1
++                && $job->timeout === 1800
++                && ! str_contains($serialized, 'p@ss')
++                && ! str_contains($serialized, 'MYSQL_PWD');
++        });
++
++        $retryAfter = (int) Config::get('queue.connections.database_long.retry_after');
++        $this->assertGreaterThan(1800, $retryAfter);
++        $this->assertGreaterThan(CrearNuevoCicloService::PROCESS_TIMEOUT_SECONDS, 1800);
++    }
++
++    public function test_sync_option_runs_immediately_even_when_queue_is_database(): void
++    {
++        Config::set('queue.default', 'database');
++        Queue::fake();
++        Process::fake(fn () => Process::result(output: '', exitCode: 0));
++
++        $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027', '--sync' => true]);
++
++        $this->assertSame(0, $exitCode);
++        Queue::assertNothingPushed();
++
++        Process::assertRan(fn (PendingProcess $process): bool => is_array($process->command)
++            && $process->command[0] === 'mysqldump'
++            && ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1');
++    }
++
++    public function test_job_switches_worker_to_origin_school_database_clones_and_restores_worker_database(): void
++    {
++        $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
++        $this->fakeDb->connection('mysql');
++
++        Process::fake(fn () => Process::result(output: '', exitCode: 0));
++
++        $job = new CrearNuevoCicloJob('2027', 'sgn2025', 'mysql', 42);
++        $service = new CrearNuevoCicloService(new SchoolDatabaseManager);
++
++        $this->assertCount(2, $job->middleware());
++        $this->runJobThroughMiddleware($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
++            $queuedJob->handle($service);
++        });
++
++        Process::assertRan(function (PendingProcess $process): bool {
++            return is_array($process->command)
++                && $process->command[0] === 'mysqldump'
++                && in_array('sgn2025', $process->command, true)
++                && ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1';
++        });
++
++        Process::assertRan(function (PendingProcess $process): bool {
++            return is_array($process->command)
++                && $process->command[0] === 'mysql'
++                && in_array('sgn2027', $process->command, true)
++                && ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1';
++        });
++
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
++    }
++
++    public function test_without_school_cycle_overlapping_skips_duplicate_concurrent_year_execution(): void
++    {
++        $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
++        Process::fake();
++
++        $lock = Cache::store('array')->lock('school-cycle-overlap:2027', 60);
++        $this->assertTrue($lock->get());
++
++        try {
++            $job = new CrearNuevoCicloJob('2027', 'sgn2025', 'mysql', 42);
++            $service = new CrearNuevoCicloService(new SchoolDatabaseManager);
++
++            $this->runJobThroughMiddleware($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
++                $queuedJob->handle($service);
++            });
++
++            Process::assertNothingRan();
++            $this->assertEmpty($this->fakeDb->statements);
++        } finally {
++            $lock->release();
++        }
++    }
++
++    public function test_job_throws_domain_exception_scrubs_password_restores_worker_db_and_logs_failed(): void
++    {
++        $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
++        $this->fakeDb->connection('mysql');
++
++        Process::fake(function (PendingProcess $process) {
++            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysqldump') {
++                return Process::result(
++                    output: '',
++                    errorOutput: 'Access denied using password p@ss%"word$1',
++                    exitCode: 2
++                );
++            }
++
++            return Process::result(output: '', exitCode: 0);
++        });
++
++        $loggedContexts = [];
++        Log::shouldReceive('error')->atLeast()->once()->andReturnUsing(function ($message, $context = []) use (&$loggedContexts) {
++            $loggedContexts[] = [$message, $context];
++        });
++
++        $job = new CrearNuevoCicloJob('2027', 'sgn2025', 'mysql', 7);
++        $service = new CrearNuevoCicloService(new SchoolDatabaseManager);
++
++        $caughtException = null;
++        try {
++            $this->runJobThroughMiddleware($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
++                $queuedJob->handle($service);
++            });
++        } catch (DomainException $e) {
++            $caughtException = $e;
++        }
++
++        $this->assertInstanceOf(DomainException::class, $caughtException);
++        $job->failed($caughtException);
++
++        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
++
++        $serializedLogs = (string) json_encode($loggedContexts);
++        $this->assertStringNotContainsString('p@ss%"word$1', $serializedLogs);
++        $this->assertStringContainsString('[REDACTED]', $serializedLogs);
++        $this->assertStringContainsString('CrearNuevoCicloJob failed permanently', $serializedLogs);
++    }
++
++    public function test_dispatch_from_non_default_school_year_routes_database_queue_without_purging_spatie_or_switching_to_missing_fallback(): void
++    {
++        $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
++        Config::set('queue.default', 'database');
++        Config::set('queue.connections.database_long.connection', null);
++
++        $registrar = app(PermissionRegistrar::class);
++        $globalKey = $registrar->cacheKey;
++        Cache::store('array')->put($globalKey, ['sentinel' => 'sgn2026'], 300);
++
++        $manager = new SchoolDatabaseManager;
++        $this->fakeDb->connection('mysql');
++        $manager->switchDatabase('mysql', 'sgn2025');
++        $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
++
++        $dbDuringDispatch = null;
++        $manager->dispatchOnQueueDatabase(function () use (&$dbDuringDispatch): void {
++            $dbDuringDispatch = Config::get('database.connections.mysql.database');
++        }, 'mysql', 'database_long');
++
++        $this->assertSame('sgn2026', $dbDuringDispatch);
++        $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
++        // Global Spatie cache entry MUST remain untouched during queue dispatch
++        $this->assertSame(['sentinel' => 'sgn2026'], Cache::store('array')->get($globalKey));
++
++        // When default_school_database and default_school_url are unset, stay safely on current DB instead of failing on speculative sgn(Y+1)
++        Config::set('database.default_school_database', null);
++        Config::set('database.default_school_url', null);
++
++        $dbDuringFallbackDispatch = null;
++        $manager->dispatchOnQueueDatabase(function () use (&$dbDuringFallbackDispatch): void {
++            $dbDuringFallbackDispatch = Config::get('database.connections.mysql.database');
++        }, 'mysql', 'database_long');
++
++        $this->assertSame('sgn2025', $dbDuringFallbackDispatch);
++    }
++
++    public function test_drops_database_and_deletes_temp_file_when_mysqldump_throws_process_timed_out_exception(): void
++    {
++        $capturedDumpFile = null;
++
++        Process::fake(function (PendingProcess $process) use (&$capturedDumpFile) {
++            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysqldump') {
++                foreach ($process->command as $arg) {
++                    if (is_string($arg) && str_starts_with($arg, '--result-file=')) {
++                        $capturedDumpFile = substr($arg, strlen('--result-file='));
++                    }
++                }
++
++                throw new ProcessTimedOutException(
++                    new SymfonyProcessTimedOutException(new SymfonyProcess(['mysqldump']), SymfonyProcessTimedOutException::TYPE_GENERAL),
++                    Process::result(output: '', errorOutput: 'mysqldump timed out', exitCode: 124),
++                );
++            }
++
++            return Process::result(output: '', exitCode: 0);
++        });
++
++        $caught = false;
++        try {
++            Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
++        } catch (ProcessTimedOutException) {
++            $caught = true;
++        }
++
++        $this->assertTrue($caught);
++        $this->assertContains('CREATE DATABASE `sgn2027` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci', $this->fakeDb->statements);
++        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertNotNull($capturedDumpFile);
++        $this->assertFalse(is_file($capturedDumpFile));
++    }
++
++    public function test_drops_database_and_deletes_temp_file_when_mysql_import_throws_process_timed_out_exception(): void
++    {
++        $capturedDumpFile = null;
++
++        Process::fake(function (PendingProcess $process) use (&$capturedDumpFile) {
++            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysqldump') {
++                foreach ($process->command as $arg) {
++                    if (is_string($arg) && str_starts_with($arg, '--result-file=')) {
++                        $capturedDumpFile = substr($arg, strlen('--result-file='));
++                    }
++                }
++
++                return Process::result(output: '', exitCode: 0);
++            }
++
++            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysql') {
++                throw new ProcessTimedOutException(
++                    new SymfonyProcessTimedOutException(new SymfonyProcess(['mysql']), SymfonyProcessTimedOutException::TYPE_GENERAL),
++                    Process::result(output: '', errorOutput: 'mysql timed out', exitCode: 124),
++                );
++            }
++
++            return Process::result(output: '', exitCode: 0);
++        });
++
++        $caught = false;
++        try {
++            Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
++        } catch (ProcessTimedOutException) {
++            $caught = true;
++        }
++
++        $this->assertTrue($caught);
++        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertNotNull($capturedDumpFile);
++        $this->assertFalse(is_file($capturedDumpFile));
++    }
++
++    public function test_shares_total_timeout_budget_and_aborts_before_mysql_when_budget_is_exhausted(): void
++    {
++        $capturedDumpFile = null;
++
++        Process::fake(function (PendingProcess $process) use (&$capturedDumpFile) {
++            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysqldump') {
++                foreach ($process->command as $arg) {
++                    if (is_string($arg) && str_starts_with($arg, '--result-file=')) {
++                        $capturedDumpFile = substr($arg, strlen('--result-file='));
++                    }
++                }
++
++                // Exhaust the 1-second shared budget during mysqldump
++                usleep(1_050_000);
++
++                return Process::result(output: '', exitCode: 0);
++            }
++
++            return Process::result(output: '', exitCode: 0);
++        });
++
++        $service = new CrearNuevoCicloService(new SchoolDatabaseManager, processTimeoutSeconds: 1);
++        $result = $service->ejecutar('2027');
++
++        $this->assertFalse($result['success']);
++        $this->assertStringContainsString('presupuesto de tiempo', (string) ($result['error'] ?? ''));
++        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
++        $this->assertNotNull($capturedDumpFile);
++        $this->assertFalse(is_file($capturedDumpFile));
++
++        Process::assertNotRan(fn (PendingProcess $process): bool => is_array($process->command) && ($process->command[0] ?? null) === 'mysql');
++    }
++
++    private function runJobThroughMiddleware(object $job, callable $handler): void
++    {
++        (new Pipeline($this->app))
++            ->send($job)
++            ->through($job->middleware())
++            ->then(static function (object $passedJob) use ($handler): void {
++                $handler($passedJob);
++            });
+     }
+ }
+ 
+diff --git a/tests/Unit/Jobs/ImportExportQueueTest.php b/tests/Unit/Jobs/ImportExportQueueTest.php
+new file mode 100644
+index 0000000..9aec643
+--- /dev/null
++++ b/tests/Unit/Jobs/ImportExportQueueTest.php
+@@ -0,0 +1,1167 @@
++<?php
++
++namespace Tests\Unit\Jobs;
++
++use App\Exports\FacturacionExport;
++use App\Exports\InformeMateriasReprobadasExport;
++use App\Exports\UsersExport;
++use App\Http\Controllers\administrador\informesController;
++use App\Http\Controllers\administrador\SistemaController;
++use App\Http\Controllers\UsuariosController;
++use App\Jobs\CrearNuevoCicloJob;
++use App\Jobs\ExportarArchivoJob;
++use App\Jobs\ImportarArchivoJob;
++use App\Jobs\Middleware\SetSchoolDatabaseConnection;
++use App\Models\Usuario;
++use App\Services\ImportExportQueueService;
++use App\Services\SchoolDatabaseManager;
++use Illuminate\Database\Schema\Blueprint;
++use Illuminate\Http\Request;
++use Illuminate\Http\UploadedFile;
++use Illuminate\Support\Facades\Artisan;
++use Illuminate\Support\Facades\Cache;
++use Illuminate\Support\Facades\Config;
++use Illuminate\Support\Facades\DB;
++use Illuminate\Support\Facades\Hash;
++use Illuminate\Support\Facades\Log;
++use Illuminate\Support\Facades\Queue;
++use Illuminate\Support\Facades\Schema;
++use Illuminate\Support\Facades\Session;
++use Illuminate\Support\Facades\Storage;
++use InvalidArgumentException;
++use Maatwebsite\Excel\Facades\Excel;
++use RuntimeException;
++use Spatie\Permission\PermissionRegistrar;
++use Symfony\Component\HttpKernel\Exception\HttpException;
++use Tests\TestCase;
++
++class ImportExportQueueTest extends TestCase
++{
++    protected function setUp(): void
++    {
++        parent::setUp();
++
++        Config::set('cache.default', 'array');
++        Config::set('database.schema_cache_store', 'array');
++        Cache::store('array')->flush();
++    }
++
++    public function test_set_school_database_middleware_switches_scopes_spatie_key_without_global_purge_and_restores(): void
++    {
++        Config::set('database.default', 'mysql');
++        Config::set('database.default_school_database', 'sgn2026');
++        Config::set('database.connections.mysql.database', 'sgn2026');
++        Config::set('database.connections.mysql.url', null);
++
++        $fakeDb = new FakeWorkerDbManager(['sgn2026', 'sgn2025']);
++        DB::swap($fakeDb);
++        $fakeDb->connection('mysql');
++
++        $registrar = app(PermissionRegistrar::class);
++        $originalKey = $registrar->cacheKey;
++        Cache::store('array')->put($originalKey, ['tenant' => 'sgn2026'], 300);
++
++        $job = new ExportarArchivoJob(
++            ImportExportQueueService::EXPORT_FACTURACION,
++            [],
++            'exports/queued/test.xlsx',
++            'xlsx',
++            'local',
++            'sgn2025',
++            'mysql',
++            1,
++        );
++
++        $seenDatabase = null;
++        $seenCacheKey = null;
++        $job->middleware()[0]->handle($job, function () use (&$seenDatabase, &$seenCacheKey, $registrar): void {
++            $seenDatabase = Config::get('database.connections.mysql.database');
++            $seenCacheKey = $registrar->cacheKey;
++        });
++
++        $this->assertSame('sgn2025', $seenDatabase);
++        $this->assertStringEndsWith(':sgn2025', (string) $seenCacheKey);
++        $this->assertSame($originalKey, $registrar->cacheKey);
++        $this->assertSame(['tenant' => 'sgn2026'], Cache::store('array')->get($originalKey));
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertSame('sgn2026', $fakeDb->connection('mysql')->getDatabaseName());
++
++        // Must also restore DB and Spatie cacheKey on exception
++        $caught = false;
++        try {
++            $job->middleware()[0]->handle($job, function () use ($registrar): void {
++                $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
++                $this->assertStringEndsWith(':sgn2025', $registrar->cacheKey);
++                throw new RuntimeException('boom inside worker');
++            });
++        } catch (RuntimeException $e) {
++            $caught = $e->getMessage() === 'boom inside worker';
++        }
++
++        $this->assertTrue($caught);
++        $this->assertSame($originalKey, $registrar->cacheKey);
++        $this->assertSame(['tenant' => 'sgn2026'], Cache::store('array')->get($originalKey));
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertSame('sgn2026', $fakeDb->connection('mysql')->getDatabaseName());
++    }
++
++    public function test_set_school_database_middleware_rejects_missing_and_invalid_schemas(): void
++    {
++        Config::set('database.default', 'mysql');
++        Config::set('database.default_school_database', 'sgn2026');
++        Config::set('database.connections.mysql.database', 'sgn2026');
++        Config::set('database.connections.mysql.url', null);
++
++        $fakeDb = new FakeWorkerDbManager(['sgn2026']);
++        DB::swap($fakeDb);
++        $fakeDb->connection('mysql');
++
++        $missingMiddleware = new SetSchoolDatabaseConnection('sgn2099', 'mysql');
++        $missingCaught = false;
++        try {
++            $missingMiddleware->handle(new \stdClass, static function (): void {});
++        } catch (RuntimeException) {
++            $missingCaught = true;
++        }
++        $this->assertTrue($missingCaught);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++
++        $invalidMiddleware = new SetSchoolDatabaseConnection('sgn2025; DROP TABLE usuarios', 'mysql');
++        $invalidCaught = false;
++        try {
++            $invalidMiddleware->handle(new \stdClass, static function (): void {});
++        } catch (InvalidArgumentException) {
++            $invalidCaught = true;
++        }
++        $this->assertTrue($invalidCaught);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++    }
++
++    public function test_heavy_queue_config_has_retry_after_strictly_greater_than_all_job_timeouts_and_single_try(): void
++    {
++        $retryAfter = (int) Config::get('queue.connections.database_long.retry_after');
++
++        $importJob = new ImportarArchivoJob(ImportExportQueueService::IMPORT_USUARIOS, 'imports/queued/a.csv');
++        $exportJob = new ExportarArchivoJob(ImportExportQueueService::EXPORT_USUARIOS, [], 'exports/queued/a.xlsx');
++        $cicloJob = new CrearNuevoCicloJob('2027');
++
++        $this->assertSame(1, $importJob->tries);
++        $this->assertSame(1, $exportJob->tries);
++        $this->assertSame(1, $cicloJob->tries);
++
++        $this->assertGreaterThan(0, $importJob->timeout);
++        $this->assertGreaterThan(0, $exportJob->timeout);
++        $this->assertGreaterThan(0, $cicloJob->timeout);
++
++        $this->assertGreaterThan($importJob->timeout, $retryAfter);
++        $this->assertGreaterThan($exportJob->timeout, $retryAfter);
++        $this->assertGreaterThan($cicloJob->timeout, $retryAfter);
++
++        // Redis fallback also resolves to dedicated redis_long with retry_after > max timeout
++        Config::set('queue.default', 'redis');
++        $redisTarget = (new SchoolDatabaseManager)->resolveHeavyQueueTarget();
++        $this->assertSame('redis_long', $redisTarget['connection']);
++        $this->assertSame('heavy', $redisTarget['queue']);
++        $this->assertGreaterThan($cicloJob->timeout, (int) Config::get('queue.connections.redis_long.retry_after'));
++    }
++
++    public function test_no_global_env_calls_exist_in_new_and_updated_queue_classes(): void
++    {
++        $paths = [
++            app_path('Services/SchoolDatabaseManager.php'),
++            app_path('Services/CrearNuevoCicloService.php'),
++            app_path('Services/ExportDataService.php'),
++            app_path('Services/ImportExportQueueService.php'),
++            app_path('Jobs/Middleware/SetSchoolDatabaseConnection.php'),
++            app_path('Jobs/Middleware/WithoutSchoolCycleOverlapping.php'),
++            app_path('Jobs/CrearNuevoCicloJob.php'),
++            app_path('Jobs/ImportarArchivoJob.php'),
++            app_path('Jobs/ExportarArchivoJob.php'),
++            app_path('Console/Commands/CrearNuevoCiclo.php'),
++        ];
++
++        foreach ($paths as $path) {
++            $this->assertSame(
++                0,
++                preg_match('/(?<!->|::)\benv\s*\(/', (string) file_get_contents($path)),
++                "Unexpected global env() call in {$path}"
++            );
++        }
++    }
++
++    public function test_import_export_queue_service_rejects_path_traversal_wrong_prefix_and_invalid_extensions(): void
++    {
++        Storage::fake('local');
++        Queue::fake();
++
++        $service = new ImportExportQueueService;
++
++        $badImportPaths = [
++            '../secret.csv',
++            '/etc/passwd.csv',
++            'C:\\Windows\\system.csv',
++            'exports/queued/wrong.csv',
++            'imports/queued/nested/file.csv',
++            'imports/queued/script.php',
++        ];
++
++        foreach ($badImportPaths as $badPath) {
++            $caught = false;
++            try {
++                $service->encolarImportacion(ImportExportQueueService::IMPORT_USUARIOS, $badPath);
++            } catch (InvalidArgumentException) {
++                $caught = true;
++            }
++            $this->assertTrue($caught, "Expected rejection for import path: {$badPath}");
++        }
++
++        $badUpload = UploadedFile::fake()->create('malicious.txt', 2, 'text/plain');
++        $uploadRejected = false;
++        try {
++            $service->encolarImportacion(ImportExportQueueService::IMPORT_USUARIOS, $badUpload);
++        } catch (InvalidArgumentException) {
++            $uploadRejected = true;
++        }
++        $this->assertTrue($uploadRejected);
++
++        $badExportPaths = [
++            '../escape.xlsx',
++            '/tmp/out.xlsx',
++            'imports/queued/out.xlsx',
++            'exports/queued/out.exe',
++        ];
++
++        foreach ($badExportPaths as $badPath) {
++            $caught = false;
++            try {
++                $service->encolarExportacion(ImportExportQueueService::EXPORT_USUARIOS, [], 'xlsx', 'local', 1, $badPath);
++            } catch (InvalidArgumentException) {
++                $caught = true;
++            }
++            $this->assertTrue($caught, "Expected rejection for export path: {$badPath}");
++        }
++
++        Queue::assertNothingPushed();
++    }
++
++    public function test_encolar_importacion_stages_file_on_private_disk_tracks_opaque_id_and_dispatches_on_heavy_queue(): void
++    {
++        Storage::fake('local');
++        Queue::fake();
++
++        Config::set('database.default', 'mysql');
++        Config::set('database.default_school_database', 'sgn2026');
++        Config::set('database.connections.mysql.database', 'sgn2025');
++        Config::set('database.connections.mysql.url', null);
++        Config::set('queue.default', 'database');
++
++        DB::swap(new FakeWorkerDbManager(['sgn2026', 'sgn2025']));
++
++        $service = new ImportExportQueueService(new SchoolDatabaseManager);
++
++        foreach ([
++            ImportExportQueueService::IMPORT_USUARIOS,
++            ImportExportQueueService::IMPORT_DOCENTES,
++            ImportExportQueueService::IMPORT_GRADOS,
++            ImportExportQueueService::IMPORT_CONTRASENAS,
++        ] as $tipo) {
++            $upload = UploadedFile::fake()->create("{$tipo}.csv", 2, 'text/csv');
++            $result = $service->encolarImportacion($tipo, $upload, requestedBy: 99);
++
++            $this->assertTrue($result['queued']);
++            $this->assertNotEmpty($result['id']);
++            $this->assertSame($tipo, $result['tipo']);
++            $this->assertSame('sgn2025', $result['school_database']);
++            Storage::disk('local')->assertExists($result['path']);
++
++            // Public transfer status must NOT leak internal path and must enforce requestedBy ownership
++            $status = $service->obtenerEstadoTransferencia($result['id'], 99);
++            $this->assertNotNull($status);
++            $this->assertSame('queued', $status['status']);
++            $this->assertArrayNotHasKey('path', $status);
++            $this->assertNull($service->obtenerEstadoTransferencia($result['id'], 100));
++
++            Queue::assertPushedOn('heavy', ImportarArchivoJob::class, function (ImportarArchivoJob $job) use ($tipo, $result): bool {
++                $serialized = serialize($job);
++
++                return $job->tipo === $tipo
++                    && $job->filePath === $result['path']
++                    && $job->schoolDatabase === 'sgn2025'
++                    && $job->databaseConnection === 'mysql'
++                    && $job->connection === 'database_long'
++                    && $job->requestedBy === 99
++                    && $job->transferId === $result['id']
++                    && $job->tries === 1
++                    && $serialized !== '';
++            });
++        }
++    }
++
++    public function test_importar_archivo_job_executes_all_four_import_types_and_preserves_failed_files(): void
++    {
++        $this->setupSqliteSchema();
++        Storage::fake('local');
++        Config::set('queue.default', 'sync');
++
++        $service = new ImportExportQueueService;
++
++        // 1. UsersImport
++        $usersCsv = implode("\n", [
++            'documento_estudiante,nombre_estudiante,apellido_estudiante,email_estudiante,contrasena_estudiante,grado,grupo,telefono_estudiante,direccion_estudiante,fecha_de_nacimiento_estudiante,sexo_estudiante,documento_padre,nombre_padre,apellido_padre,email_padre,contrasena_padre,telefono_padre,direccion_padre',
++            '1001,Carlos,Perez,carlos@example.test,clave123,10,A,3001112222,Calle 1,2010-05-10,M,2001,Luis,Perez,luis@example.test,padre123,3003334444,Calle 1',
++        ]);
++        Storage::disk('local')->put('imports/queued/users.csv', $usersCsv);
++        $usersInfo = $service->encolarImportacion(ImportExportQueueService::IMPORT_USUARIOS, 'imports/queued/users.csv', 'local', 1, true);
++
++        Storage::disk('local')->assertMissing('imports/queued/users.csv');
++        $this->assertSame('completed', $service->obtenerEstadoTransferencia($usersInfo['id'], 1)['status']);
++
++        $estudiante = Usuario::where('nuip', '1001')->first();
++        $padre = Usuario::where('nuip', '2001')->first();
++        $this->assertNotNull($estudiante);
++        $this->assertNotNull($padre);
++        $this->assertTrue($estudiante->hasRole('estudiante'));
++        $this->assertTrue($padre->hasRole('padre'));
++        $this->assertDatabaseHas('usuario_grado', ['usuario_id' => $estudiante->id, 'grado_id' => 1, 'grupo_id' => 1]);
++        $this->assertDatabaseHas('usuario_has_child', ['parent_id' => $padre->id, 'child_id' => $estudiante->id, 'parentesco' => 'Padre']);
++
++        // 2. UsersImportTeachers
++        $teachersCsv = implode("\n", [
++            'nuip,nombre,apellido,correo,password',
++            '3001,Marta,Gomez,marta@example.test,docente123',
++        ]);
++        Storage::disk('local')->put('imports/queued/teachers.csv', $teachersCsv);
++        $service->encolarImportacion(ImportExportQueueService::IMPORT_DOCENTES, 'imports/queued/teachers.csv', 'local', 1, true);
++
++        Storage::disk('local')->assertMissing('imports/queued/teachers.csv');
++        $docente = Usuario::where('nuip', '3001')->first();
++        $this->assertNotNull($docente);
++        $this->assertTrue($docente->hasRole('profesor'));
++
++        // 3. ChangePasswordImport
++        $passwordCsv = implode("\n", [
++            'nuip,password',
++            '1001,nuevaClave999',
++        ]);
++        Storage::disk('local')->put('imports/queued/passwords.csv', $passwordCsv);
++        $service->encolarImportacion(ImportExportQueueService::IMPORT_CONTRASENAS, 'imports/queued/passwords.csv', 'local', 1, true);
++
++        Storage::disk('local')->assertMissing('imports/queued/passwords.csv');
++        $estudiante->refresh();
++        $this->assertTrue(Hash::check('nuevaClave999', $estudiante->password_hash));
++
++        // 4. ChangeGradeImport (IMPORT_GRADOS)
++        DB::table('periodos')->insert([
++            ['id' => 1, 'periodo' => 'Periodo 1', 'fecha_inicio' => date('Y-m-d', strtotime('-30 days')), 'fecha_fin' => date('Y-m-d', strtotime('+30 days'))],
++        ]);
++        $gradesCsv = implode("\n", [
++            'nuip,grado,grupo',
++            '1001,11,A',
++        ]);
++        Storage::disk('local')->put('imports/queued/grades.csv', $gradesCsv);
++        $service->encolarImportacion(ImportExportQueueService::IMPORT_GRADOS, 'imports/queued/grades.csv', 'local', 1, true);
++
++        Storage::disk('local')->assertMissing('imports/queued/grades.csv');
++        $this->assertDatabaseHas('usuario_grado', ['usuario_id' => $estudiante->id, 'grado_id' => 2, 'grupo_id' => 1]);
++
++        // 5. Permanent failure MUST preserve file under imports/failed/ and update transfer status
++        Storage::disk('local')->put('imports/queued/broken.csv', 'bad');
++        Config::set('queue.default', 'database');
++        Queue::fake();
++        $failedInfo = $service->encolarImportacion(ImportExportQueueService::IMPORT_USUARIOS, 'imports/queued/broken.csv', 'local', 1, true);
++
++        $failedJob = new ImportarArchivoJob(
++            ImportExportQueueService::IMPORT_USUARIOS,
++            'imports/queued/broken.csv',
++            'local',
++            null,
++            null,
++            1,
++            true,
++            $failedInfo['id'],
++        );
++        $failedJob->failed(new RuntimeException('parse error'));
++
++        Storage::disk('local')->assertMissing('imports/queued/broken.csv');
++        Storage::disk('local')->assertExists('imports/failed/broken.csv');
++
++        $failedStatus = $service->obtenerEstadoTransferencia($failedInfo['id'], 1);
++        $this->assertSame('failed', $failedStatus['status']);
++        $this->assertSame('parse error', $failedStatus['error']);
++        $this->assertArrayNotHasKey('path', $failedStatus);
++    }
++
++    public function test_exportar_archivo_job_is_serializable_stores_supported_exports_and_handles_failed_and_ttl_cleanup(): void
++    {
++        $this->setupSqliteSchema();
++        $this->seedExportFixtures();
++        Storage::fake('local');
++
++        $service = new ImportExportQueueService;
++
++        $cases = [
++            [ImportExportQueueService::EXPORT_USUARIOS, ['grado' => 1, 'grupo' => 1], 'exports/queued/usuarios.xlsx', 'xlsx'],
++            [ImportExportQueueService::EXPORT_FACTURACION, [], 'exports/queued/facturacion.xlsx', 'xlsx'],
++            [ImportExportQueueService::EXPORT_INFORME_MATERIAS, ['grado' => 1, 'periodo_id' => 1], 'exports/queued/informe.xlsx', 'xlsx'],
++            [ImportExportQueueService::EXPORT_INFORME_MATERIAS, ['grado' => 1, 'periodo_id' => 1], 'exports/queued/informe.csv', 'csv'],
++        ];
++
++        foreach ($cases as [$tipo, $filters, $path, $formato]) {
++            $job = new ExportarArchivoJob($tipo, $filters, $path, $formato, 'local', null, null, 1);
++
++            $unserialized = unserialize(serialize($job));
++            $this->assertInstanceOf(ExportarArchivoJob::class, $unserialized);
++
++            $unserialized->handle($service);
++
++            Storage::disk('local')->assertExists($path);
++            $this->assertGreaterThan(0, Storage::disk('local')->size($path));
++        }
++
++        // ExportarArchivoJob::failed updates status and logs error
++        Config::set('queue.default', 'database');
++        Queue::fake();
++        $exportInfo = $service->encolarExportacion(ImportExportQueueService::EXPORT_FACTURACION, [], 'xlsx', 'local', 1, 'exports/queued/failing.xlsx');
++
++        Log::shouldReceive('error')->once();
++        $failingJob = new ExportarArchivoJob(
++            ImportExportQueueService::EXPORT_FACTURACION,
++            [],
++            'exports/queued/failing.xlsx',
++            'xlsx',
++            'local',
++            null,
++            null,
++            1,
++            $exportInfo['id'],
++        );
++        $failingJob->failed(new RuntimeException('disk full'));
++
++        $failedStatus = $service->obtenerEstadoTransferencia($exportInfo['id'], 1);
++        $this->assertSame('failed', $failedStatus['status']);
++        $this->assertSame('disk full', $failedStatus['error']);
++
++        // TTL cleanup removes files older than TTL
++        Storage::disk('local')->put('exports/queued/expired.xlsx', 'old');
++        $expiredFullPath = Storage::disk('local')->path('exports/queued/expired.xlsx');
++        touch($expiredFullPath, time() - 7200);
++
++        $deletedCount = $service->limpiarArchivosExpirados('local', 3600);
++        $this->assertGreaterThanOrEqual(1, $deletedCount);
++        Storage::disk('local')->assertMissing('exports/queued/expired.xlsx');
++    }
++
++    public function test_profesor_cannot_export_non_student_users_even_when_manipulating_role_parameter(): void
++    {
++        $this->setupSqliteSchema();
++        $this->seedExportFixtures();
++        Excel::fake();
++
++        $profesor = Usuario::findOrFail(1);
++        $this->actingAs($profesor);
++
++        $controller = new UsuariosController;
++        // Profesor attempts to pass role=4 (Super-Admin) or role=1 (profesor) via query params
++        $request = Request::create('/usuarios/data', 'GET', [
++            'action' => 'export',
++            'role' => 1,
++        ]);
++
++        $controller->userData($request);
++
++        Excel::assertDownloaded('usuarios.xlsx', function (UsersExport $export): bool {
++            $rows = $export->query()->get();
++
++            return $rows->count() === 1
++                && $rows->first()->nuip === '10000002'
++                && $rows->first()->role === 'estudiante';
++        });
++    }
++
++    public function test_controllers_preserve_sync_downloads_enqueue_imports_and_enforce_ciclo_authorization(): void
++    {
++        $this->setupSqliteSchema();
++        $this->seedExportFixtures();
++        Storage::fake('local');
++        Queue::fake();
++        Excel::fake();
++        Config::set('queue.default', 'database');
++
++        $admin = Usuario::create([
++            'nombre' => 'Super',
++            'apellido' => 'Admin',
++            'nuip' => '9999',
++            'correo' => 'admin@example.test',
++            'password_hash' => Hash::make('secret'),
++        ]);
++        $admin->assignRole('Super-Admin');
++        $this->actingAs($admin);
++
++        // 1. UsuariosController imports enqueue on heavy queue
++        $usuariosController = new UsuariosController;
++        $this->assertSame(302, $usuariosController->import(Request::create('/usuarios/import', 'POST', [], [], ['file' => UploadedFile::fake()->create('data.csv', 2, 'text/csv')]))->getStatusCode());
++        $this->assertSame(302, $usuariosController->importTeachers(Request::create('/usuarios/import-teachers', 'POST', [], [], ['file' => UploadedFile::fake()->create('t.csv', 2, 'text/csv')]))->getStatusCode());
++        $this->assertSame(302, $usuariosController->importGrades(Request::create('/usuarios/import-grades', 'POST', [], [], ['file' => UploadedFile::fake()->create('g.csv', 2, 'text/csv')]))->getStatusCode());
++        $this->assertSame(302, $usuariosController->importChangePassword(Request::create('/usuarios/import-change-password', 'POST', [], [], ['file' => UploadedFile::fake()->create('p.csv', 2, 'text/csv')]))->getStatusCode());
++
++        Queue::assertPushed(ImportarArchivoJob::class, 4);
++
++        // 2. Synchronous downloads remain intact (no functional regression for existing UI)
++        $usuariosController->userData(Request::create('/usuarios/data', 'GET', ['action' => 'export']));
++        Excel::assertDownloaded('usuarios.xlsx');
++
++        $informesController = new informesController;
++        $informesController->exportarFacturacion();
++        Excel::assertDownloaded('facturacion_electronica.xlsx', fn (FacturacionExport $export): bool => $export->query()->get()->count() === 1);
++
++        // exportarInforme keeps empty-report validation
++        $emptyResponse = $informesController->exportarInforme(Request::create('/informes/exportar/99/99', 'GET'), 99, 99);
++        $this->assertSame(302, $emptyResponse->getStatusCode());
++        $this->assertNotEmpty($emptyResponse->getSession()->get('error'));
++
++        // exportarInforme downloads non-empty report
++        $informesController->exportarInforme(Request::create('/informes/exportar/1/1?formato=csv', 'GET', ['formato' => 'csv']), 1, 1, null, 1);
++        Excel::matchByRegex();
++        Excel::assertDownloaded('/^informe_materias_reprobadas_\d{8}_\d{6}\.csv$/', fn (InformeMateriasReprobadasExport $export): bool => count($export->array()) === 1);
++
++        // 3. SistemaController::crearNuevoCiclo authorization (403 for non-Super-Admin)
++        $profesor = Usuario::findOrFail(1);
++        $this->actingAs($profesor);
++        $sistemaController = new SistemaController;
++        $forbidden = false;
++        try {
++            $sistemaController->crearNuevoCiclo(Request::create('/crear-ciclo', 'POST', ['anio_destino' => '2027']));
++        } catch (HttpException $e) {
++            $forbidden = $e->getStatusCode() === 403;
++        }
++        $this->assertTrue($forbidden);
++
++        // 4. SistemaController::crearNuevoCiclo enqueues with requestedBy and handles exitCode !== 0
++        $this->actingAs($admin);
++        Config::set('database.default', 'mysql');
++        Config::set('database.default_school_database', 'sgn2026');
++        Config::set('database.connections.mysql.database', 'sgn2026');
++        Config::set('database.connections.mysql.url', null);
++        DB::swap(new FakeWorkerDbManager(['sgn2026']));
++
++        // Existing year -> exitCode 1 -> error flash (NOT success)
++        Session::flush();
++        $existingResponse = $sistemaController->crearNuevoCiclo(Request::create('/crear-ciclo', 'POST', ['anio_destino' => '2026']));
++        $this->assertSame(302, $existingResponse->getStatusCode());
++        $this->assertNotEmpty($existingResponse->getSession()->get('error'));
++        $this->assertNull($existingResponse->getSession()->get('success'));
++
++        // New year -> enqueues CrearNuevoCicloJob with requestedBy === $admin->id
++        $okResponse = $sistemaController->crearNuevoCiclo(Request::create('/crear-ciclo', 'POST', ['anio_destino' => '2027']));
++        $this->assertSame(302, $okResponse->getStatusCode());
++        $this->assertNotEmpty($okResponse->getSession()->get('success'));
++
++        Queue::assertPushedOn('heavy', CrearNuevoCicloJob::class, fn (CrearNuevoCicloJob $job): bool => $job->year === '2027'
++            && $job->schoolDatabase === 'sgn2026'
++            && $job->requestedBy === $admin->id);
++    }
++
++    public function test_http_routes_execute_with_set_database_connection_middleware_and_preserve_school_year_context(): void
++    {
++        $this->setupSqliteSchema();
++        $this->seedExportFixtures();
++        Storage::fake('local');
++        Queue::fake();
++        Config::set('queue.default', 'database');
++
++        $admin = Usuario::create([
++            'nombre' => 'Super',
++            'apellido' => 'Admin',
++            'nuip' => '99999',
++            'correo' => 'super@example.test',
++            'password_hash' => Hash::make('secret'),
++        ]);
++        $admin->assignRole('Super-Admin');
++
++        // Pre-warm schema cache for sgn2025 so SetDatabaseConnection accepts school_year=2025 without hitting real MySQL
++        $manager = app(SchoolDatabaseManager::class);
++        Cache::store('array')->put($manager->schemaCacheKey('sgn2025', 'mysql'), true, 300);
++
++        $response = $this->actingAs($admin)
++            ->withSession(['school_year' => '2025'])
++            ->post(route('users.import'), [
++                'file' => UploadedFile::fake()->create('http_import.csv', 2, 'text/csv'),
++            ]);
++
++        $response->assertRedirect(route('usuarios'));
++        $response->assertSessionHas('success');
++        $response->assertSessionHas('transfer_id');
++        $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
++
++        Queue::assertPushedOn('heavy', ImportarArchivoJob::class, fn (ImportarArchivoJob $job): bool => $job->tipo === ImportExportQueueService::IMPORT_USUARIOS
++            && $job->requestedBy === $admin->id);
++    }
++
++    public function test_real_queue_work_once_executes_heavy_queue_import_and_export_jobs(): void
++    {
++        $this->setupSqliteSchema();
++        $this->seedExportFixtures();
++        Storage::fake('local');
++
++        Config::set('queue.default', 'database');
++        Config::set('queue.connections.database_long.connection', 'sqlite');
++        Config::set('queue.connections.database_long.table', 'jobs');
++        Config::set('queue.connections.database_long.queue', 'heavy');
++        Config::set('queue.failed.database', 'sqlite');
++
++        $service = new ImportExportQueueService;
++
++        $passwordCsv = "nuip,password\n10000002,workerPass2026\n";
++        Storage::disk('local')->put('imports/queued/worker_passwords.csv', $passwordCsv);
++
++        $importInfo = $service->encolarImportacion(
++            ImportExportQueueService::IMPORT_CONTRASENAS,
++            'imports/queued/worker_passwords.csv',
++            'local',
++            1,
++            true,
++        );
++
++        $exportInfo = $service->encolarExportacion(
++            ImportExportQueueService::EXPORT_USUARIOS,
++            ['grado' => 1],
++            'xlsx',
++            'local',
++            1,
++            'exports/queued/worker_usuarios.xlsx',
++        );
++
++        $this->assertSame(2, DB::table('jobs')->where('queue', 'heavy')->count());
++
++        $this->assertSame(0, Artisan::call('queue:work', [
++            'connection' => 'database_long',
++            '--queue' => 'heavy',
++            '--once' => true,
++            '--tries' => 1,
++        ]));
++
++        $this->assertSame(0, Artisan::call('queue:work', [
++            'connection' => 'database_long',
++            '--queue' => 'heavy',
++            '--once' => true,
++            '--tries' => 1,
++        ]));
++
++        $this->assertSame(0, DB::table('jobs')->count());
++        $this->assertSame(0, DB::table('failed_jobs')->count());
++
++        $updatedStudent = Usuario::where('nuip', '10000002')->firstOrFail();
++        $this->assertTrue(Hash::check('workerPass2026', $updatedStudent->password_hash));
++        Storage::disk('local')->assertMissing('imports/queued/worker_passwords.csv');
++
++        Storage::disk('local')->assertExists($exportInfo['path']);
++        $this->assertGreaterThan(0, Storage::disk('local')->size($exportInfo['path']));
++        $this->assertSame('completed', $service->obtenerEstadoTransferencia($importInfo['id'], 1)['status']);
++        $this->assertSame('completed', $service->obtenerEstadoTransferencia($exportInfo['id'], 1)['status']);
++    }
++
++    public function test_real_queue_work_once_activates_set_school_database_connection_middleware_and_restores_worker_db(): void
++    {
++        $this->setupSqliteSchema();
++        $this->seedExportFixtures();
++        Storage::fake('local');
++
++        Config::set('queue.default', 'database');
++        Config::set('queue.connections.database_long.connection', 'sqlite');
++        Config::set('queue.connections.database_long.table', 'jobs');
++        Config::set('queue.connections.database_long.queue', 'heavy');
++        Config::set('queue.failed.database', 'sqlite');
++
++        // Configure mysql school connection starting at sgn2026 and pre-warm schema cache for sgn2025
++        Config::set('database.default_school_database', 'sgn2026');
++        Config::set('database.connections.mysql.database', 'sgn2026');
++        Config::set('database.connections.mysql.url', null);
++
++        $manager = app(SchoolDatabaseManager::class);
++        Cache::store('array')->put($manager->schemaCacheKey('sgn2025', 'mysql'), true, 300);
++
++        $observedMysqlDbDuringExecution = null;
++        $realService = new ImportExportQueueService($manager);
++        $this->app->instance(ImportExportQueueService::class, new class($manager, $realService, $observedMysqlDbDuringExecution) extends ImportExportQueueService
++        {
++            public function __construct(
++                SchoolDatabaseManager $manager,
++                private ImportExportQueueService $inner,
++                private mixed &$observedDb,
++            ) {
++                parent::__construct($manager);
++            }
++
++            public function ejecutarExportacion(
++                string $tipo,
++                array $filters,
++                string $outputPath,
++                string $formato = 'xlsx',
++                string $disk = self::DEFAULT_DISK,
++            ): string {
++                $this->observedDb = Config::get('database.connections.mysql.database');
++
++                return $this->inner->ejecutarExportacion($tipo, $filters, $outputPath, $formato, $disk);
++            }
++        });
++
++        ExportarArchivoJob::dispatch(
++            ImportExportQueueService::EXPORT_USUARIOS,
++            ['grado' => 1],
++            'exports/queued/worker_switched.xlsx',
++            'xlsx',
++            'local',
++            'sgn2025',
++            'mysql',
++            1,
++        )->onConnection('database_long')->onQueue('heavy');
++
++        $this->assertSame(1, DB::table('jobs')->where('queue', 'heavy')->count());
++
++        $this->assertSame(0, Artisan::call('queue:work', [
++            'connection' => 'database_long',
++            '--queue' => 'heavy',
++            '--once' => true,
++            '--tries' => 1,
++        ]));
++
++        // Middleware switched mysql to sgn2025 during job execution and restored it to sgn2026 afterwards
++        $this->assertSame('sgn2025', $observedMysqlDbDuringExecution);
++        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
++        $this->assertSame(0, DB::table('jobs')->count());
++        $this->assertSame(0, DB::table('failed_jobs')->count());
++        Storage::disk('local')->assertExists('exports/queued/worker_switched.xlsx');
++    }
++
++    public function test_encolar_importacion_cleans_up_staged_file_and_marks_transfer_failed_when_dispatch_throws(): void
++    {
++        Storage::fake('local');
++
++        $failingDbManager = new class extends SchoolDatabaseManager
++        {
++            public function dispatchOnQueueDatabase(callable $dispatcher, ?string $connection = null, ?string $queueConnection = null): mixed
++            {
++                throw new RuntimeException('queue insert failed');
++            }
++        };
++
++        $service = new ImportExportQueueService($failingDbManager);
++        $upload = UploadedFile::fake()->create('orphan_test.csv', 2, 'text/csv');
++
++        $caught = false;
++        try {
++            $service->encolarImportacion(ImportExportQueueService::IMPORT_USUARIOS, $upload, 'local', 15);
++        } catch (RuntimeException $e) {
++            $caught = $e->getMessage() === 'queue insert failed';
++        }
++
++        $this->assertTrue($caught);
++        $this->assertEmpty(Storage::disk('local')->files('imports/queued'));
++    }
++
++    private function setupSqliteSchema(): void
++    {
++        Config::set('database.default', 'sqlite');
++        Config::set('database.connections.sqlite.database', ':memory:');
++
++        DB::purge('sqlite');
++        DB::reconnect('sqlite');
++
++        $schema = Schema::connection('sqlite');
++
++        $schema->create('jobs', function (Blueprint $table) {
++            $table->id();
++            $table->string('queue')->index();
++            $table->longText('payload');
++            $table->unsignedTinyInteger('attempts');
++            $table->unsignedInteger('reserved_at')->nullable();
++            $table->unsignedInteger('available_at');
++            $table->unsignedInteger('created_at');
++        });
++
++        $schema->create('failed_jobs', function (Blueprint $table) {
++            $table->id();
++            $table->string('uuid')->unique();
++            $table->text('connection');
++            $table->text('queue');
++            $table->longText('payload');
++            $table->longText('exception');
++            $table->timestamp('failed_at')->useCurrent();
++        });
++
++        $schema->create('roles', function (Blueprint $table) {
++            $table->id();
++            $table->string('name');
++            $table->string('guard_name');
++            $table->timestamps();
++        });
++
++        $schema->create('permissions', function (Blueprint $table) {
++            $table->id();
++            $table->string('name');
++            $table->string('guard_name');
++            $table->timestamps();
++        });
++
++        $schema->create('model_has_roles', function (Blueprint $table) {
++            $table->unsignedBigInteger('role_id');
++            $table->string('model_type');
++            $table->unsignedBigInteger('model_id');
++        });
++
++        $schema->create('model_has_permissions', function (Blueprint $table) {
++            $table->unsignedBigInteger('permission_id');
++            $table->string('model_type');
++            $table->unsignedBigInteger('model_id');
++        });
++
++        $schema->create('role_has_permissions', function (Blueprint $table) {
++            $table->unsignedBigInteger('permission_id');
++            $table->unsignedBigInteger('role_id');
++        });
++
++        $schema->create('grados', function (Blueprint $table) {
++            $table->id();
++            $table->string('grado');
++            $table->timestamps();
++        });
++
++        $schema->create('grupos', function (Blueprint $table) {
++            $table->id();
++            $table->string('grupo');
++            $table->timestamps();
++        });
++
++        $schema->create('periodos', function (Blueprint $table) {
++            $table->id();
++            $table->string('periodo');
++            $table->date('fecha_inicio')->nullable();
++            $table->date('fecha_fin')->nullable();
++            $table->timestamps();
++        });
++
++        $schema->create('base_materia', function (Blueprint $table) {
++            $table->id();
++            $table->string('nombre_materia');
++            $table->timestamps();
++        });
++
++        $schema->create('usuarios', function (Blueprint $table) {
++            $table->id();
++            $table->string('nombre');
++            $table->string('apellido');
++            $table->string('nuip')->unique();
++            $table->string('correo')->unique();
++            $table->string('password_hash');
++            $table->rememberToken();
++            $table->timestamps();
++        });
++
++        $schema->create('usuario_retirado', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('usuario_id');
++            $table->string('motivo_retiro')->nullable();
++            $table->timestamps();
++        });
++
++        $schema->create('usuario_grado', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('usuario_id');
++            $table->unsignedBigInteger('grado_id');
++            $table->unsignedBigInteger('grupo_id');
++            $table->timestamps();
++        });
++
++        $schema->create('usuario_contacto', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('usuario_id');
++            $table->string('telefono')->nullable();
++            $table->string('direccion')->nullable();
++            $table->string('email')->nullable();
++            $table->timestamps();
++        });
++
++        $schema->create('usuario_informacion', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('usuario_id');
++            $table->string('fecha_nacimiento')->nullable();
++            $table->string('departamento_nacimiento')->nullable();
++            $table->string('municipio_nacimiento')->nullable();
++            $table->string('sexo')->nullable();
++            $table->timestamps();
++        });
++
++        $schema->create('usuario_has_child', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('parent_id');
++            $table->unsignedBigInteger('child_id');
++            $table->string('parentesco')->nullable();
++            $table->timestamps();
++        });
++
++        $schema->create('matricula_completada_info', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->timestamps();
++        });
++
++        $schema->create('usuario_facturacion', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('acudiente_id');
++            $table->timestamps();
++        });
++
++        $schema->create('materias', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('grado_id');
++            $table->unsignedBigInteger('grupo_id');
++            $table->integer('intensidad_horaria')->default(4);
++            $table->unsignedBigInteger('profesor_id')->nullable();
++            $table->timestamps();
++        });
++
++        $schema->create('competencias', function (Blueprint $table) {
++            $table->id();
++            $table->string('nombre');
++            $table->text('descripcion')->nullable();
++            $table->integer('porcentaje')->default(100);
++            $table->unsignedBigInteger('periodo_id');
++            $table->unsignedBigInteger('profesor_id')->nullable();
++            $table->timestamps();
++        });
++
++        $schema->create('materia_has_competencia', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('competencia_id');
++            $table->timestamps();
++        });
++
++        $schema->create('actividades', function (Blueprint $table) {
++            $table->id();
++            $table->string('nombre');
++            $table->text('descripcion')->nullable();
++            $table->unsignedBigInteger('tipo_nota')->nullable();
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('competencia_id');
++            $table->unsignedBigInteger('periodo_id');
++            $table->integer('porcentaje')->nullable();
++            $table->timestamps();
++        });
++
++        $schema->create('notas', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('actividad_id');
++            $table->decimal('valor', 5, 2)->nullable();
++            $table->string('observacion')->nullable();
++            $table->timestamps();
++        });
++
++        $schema->create('notas_finales_materias', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('periodo_id');
++            $table->decimal('nota_final', 5, 2);
++            $table->timestamps();
++        });
++
++        $schema->create('notas_finales_competencias', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('competencia_id');
++            $table->unsignedBigInteger('periodo_id')->nullable();
++            $table->decimal('nota_final', 5, 2);
++            $table->timestamps();
++        });
++
++        $schema->create('notas_recuperaciones', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('materia_id');
++            $table->unsignedBigInteger('periodo_id');
++            $table->decimal('nota_final', 5, 2);
++            $table->timestamps();
++        });
++
++        $schema->create('comentarios_estudiante_periodo', function (Blueprint $table) {
++            $table->id();
++            $table->unsignedBigInteger('estudiante_id');
++            $table->unsignedBigInteger('periodo_id');
++            $table->text('comentario')->nullable();
++            $table->timestamps();
++        });
++
++        DB::table('roles')->insert([
++            ['id' => 1, 'name' => 'profesor', 'guard_name' => 'web'],
++            ['id' => 2, 'name' => 'estudiante', 'guard_name' => 'web'],
++            ['id' => 3, 'name' => 'padre', 'guard_name' => 'web'],
++            ['id' => 4, 'name' => 'Super-Admin', 'guard_name' => 'web'],
++        ]);
++
++        DB::table('grados')->insert([
++            ['id' => 1, 'grado' => '10'],
++            ['id' => 2, 'grado' => '11'],
++        ]);
++
++        DB::table('grupos')->insert([
++            ['id' => 1, 'grupo' => 'A'],
++        ]);
++
++        app(PermissionRegistrar::class)->forgetCachedPermissions();
++    }
++
++    private function seedExportFixtures(): void
++    {
++        DB::table('periodos')->insert([
++            ['id' => 1, 'periodo' => 'Periodo 1', 'fecha_inicio' => '2026-01-01', 'fecha_fin' => '2026-12-31'],
++        ]);
++
++        DB::table('base_materia')->insert([
++            ['id' => 1, 'nombre_materia' => 'MATH'],
++        ]);
++
++        DB::table('usuarios')->insert([
++            [
++                'id' => 1,
++                'nombre' => 'Docente',
++                'apellido' => 'Uno',
++                'nuip' => '90000001',
++                'correo' => 'docente1@example.test',
++                'password_hash' => Hash::make('secret'),
++            ],
++            [
++                'id' => 2,
++                'nombre' => 'Ana',
++                'apellido' => 'Gomez',
++                'nuip' => '10000002',
++                'correo' => 'ana2@example.test',
++                'password_hash' => Hash::make('secret'),
++            ],
++            [
++                'id' => 3,
++                'nombre' => 'Pedro',
++                'apellido' => 'Gomez',
++                'nuip' => '20000003',
++                'correo' => 'pedro3@example.test',
++                'password_hash' => Hash::make('secret'),
++            ],
++        ]);
++
++        DB::table('model_has_roles')->insert([
++            ['role_id' => 1, 'model_type' => Usuario::class, 'model_id' => 1],
++            ['role_id' => 2, 'model_type' => Usuario::class, 'model_id' => 2],
++            ['role_id' => 3, 'model_type' => Usuario::class, 'model_id' => 3],
++        ]);
++
++        DB::table('usuario_grado')->insert([
++            ['usuario_id' => 2, 'grado_id' => 1, 'grupo_id' => 1],
++        ]);
++
++        DB::table('usuario_contacto')->insert([
++            ['usuario_id' => 3, 'telefono' => '3000000000', 'direccion' => 'Cra 1', 'email' => 'pedro3@example.test'],
++        ]);
++
++        DB::table('matricula_completada_info')->insert([
++            ['estudiante_id' => 2, 'created_at' => now(), 'updated_at' => now()],
++        ]);
++
++        DB::table('usuario_facturacion')->insert([
++            ['estudiante_id' => 2, 'acudiente_id' => 3, 'created_at' => now(), 'updated_at' => now()],
++        ]);
++
++        DB::table('materias')->insert([
++            ['id' => 10, 'materia_id' => 1, 'grado_id' => 1, 'grupo_id' => 1, 'profesor_id' => 1],
++        ]);
++
++        DB::table('competencias')->insert([
++            ['id' => 100, 'nombre' => 'Algebra', 'porcentaje' => 100, 'periodo_id' => 1, 'profesor_id' => 1],
++        ]);
++
++        DB::table('materia_has_competencia')->insert([
++            ['materia_id' => 10, 'competencia_id' => 100],
++        ]);
++
++        DB::table('actividades')->insert([
++            ['id' => 1000, 'nombre' => 'Taller 1', 'materia_id' => 10, 'competencia_id' => 100, 'periodo_id' => 1],
++        ]);
++
++        DB::table('notas')->insert([
++            ['estudiante_id' => 2, 'actividad_id' => 1000, 'valor' => 4.5, 'observacion' => null],
++        ]);
++
++        DB::table('notas_finales_materias')->insert([
++            ['estudiante_id' => 2, 'materia_id' => 10, 'periodo_id' => 1, 'nota_final' => 4.5],
++        ]);
++    }
++}
++
++class FakeWorkerConnection
++{
++    public function __construct(
++        private string $database,
++        private FakeWorkerDbManager $manager,
++    ) {}
++
++    public function getDatabaseName(): string
++    {
++        return $this->database;
++    }
++
++    public function select(string $query, array $bindings = []): array
++    {
++        $schema = $bindings[0] ?? '';
++
++        return in_array($schema, $this->manager->existingSchemas, true)
++            ? [(object) ['SCHEMA_NAME' => $schema]]
++            : [];
++    }
++}
++
++class FakeWorkerDbManager
++{
++    /** @var array<string, FakeWorkerConnection> */
++    private array $connections = [];
++
++    /**
++     * @param  array<int, string>  $existingSchemas
++     */
++    public function __construct(
++        public array $existingSchemas,
++    ) {}
++
++    public function connection(?string $name = null): FakeWorkerConnection
++    {
++        $name ??= (string) Config::get('database.default', 'mysql');
++
++        if (! isset($this->connections[$name])) {
++            $db = (string) Config::get("database.connections.{$name}.database", '');
++            $this->connections[$name] = new FakeWorkerConnection($db, $this);
++        }
++
++        return $this->connections[$name];
++    }
++
++    public function getConnections(): array
++    {
++        return $this->connections;
++    }
++
++    public function purge(?string $name = null): void
++    {
++        $name ??= (string) Config::get('database.default', 'mysql');
++        unset($this->connections[$name]);
++    }
++
++    public function reconnect(?string $name = null): FakeWorkerConnection
++    {
++        $name ??= (string) Config::get('database.default', 'mysql');
++        unset($this->connections[$name]);
++
++        return $this->connection($name);
++    }
++}
