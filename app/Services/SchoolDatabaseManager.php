@@ -234,6 +234,15 @@ class SchoolDatabaseManager
             ];
         }
 
+        if ($defaultConnection === 'redis' && is_array(Config::get('queue.connections.redis_long'))) {
+            $queueName = Config::get('queue.connections.redis_long.queue', 'heavy');
+
+            return [
+                'connection' => 'redis_long',
+                'queue' => is_string($queueName) && $queueName !== '' ? $queueName : 'heavy',
+            ];
+        }
+
         return [
             'connection' => $defaultConnection,
             'queue' => null,

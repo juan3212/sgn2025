@@ -18,6 +18,7 @@ use InvalidArgumentException;
 use Maatwebsite\Excel\Excel as ExcelWriter;
 use Maatwebsite\Excel\Facades\Excel;
 use RuntimeException;
+use Throwable;
 
 class ImportExportQueueService
 {
@@ -108,27 +109,43 @@ class ImportExportQueueService
             $storedPath,
         );
 
-        $this->databaseManager->dispatchOnQueueDatabase(
-            static function () use ($tipo, $storedPath, $targetDisk, $context, $requestedBy, $shouldDelete, $transferId, $queueTarget): void {
-                $pending = ImportarArchivoJob::dispatch(
-                    $tipo,
-                    $storedPath,
-                    $targetDisk,
-                    $context['database'],
-                    $context['connection'],
-                    $requestedBy,
-                    $shouldDelete,
-                    $transferId,
-                );
-                $pending->onConnection($queueTarget['connection']);
+        $stagedNewFile = $file instanceof UploadedFile;
 
-                if ($queueTarget['queue'] !== null) {
-                    $pending->onQueue($queueTarget['queue']);
+        try {
+            $this->databaseManager->dispatchOnQueueDatabase(
+                static function () use ($tipo, $storedPath, $targetDisk, $context, $requestedBy, $shouldDelete, $transferId, $queueTarget): void {
+                    $pending = ImportarArchivoJob::dispatch(
+                        $tipo,
+                        $storedPath,
+                        $targetDisk,
+                        $context['database'],
+                        $context['connection'],
+                        $requestedBy,
+                        $shouldDelete,
+                        $transferId,
+                    );
+                    $pending->onConnection($queueTarget['connection']);
+
+                    if ($queueTarget['queue'] !== null) {
+                        $pending->onQueue($queueTarget['queue']);
+                    }
+                },
+                $context['connection'],
+                $queueTarget['connection'],
+            );
+        } catch (Throwable $e) {
+            if ($stagedNewFile) {
+                try {
+                    Storage::disk($targetDisk)->delete($storedPath);
+                } catch (Throwable) {
+                    // Do not mask original dispatch failure during staged file cleanup
                 }
-            },
-            $context['connection'],
-            $queueTarget['connection'],
-        );
+            }
+
+            $this->actualizarEstadoTransferencia($transferId, 'failed', $e->getMessage());
+
+            throw $e;
+        }
 
         return [
             'queued' => true,
@@ -184,28 +201,34 @@ class ImportExportQueueService
             $normalizedFormat,
         );
 
-        $this->databaseManager->dispatchOnQueueDatabase(
-            static function () use ($tipo, $filters, $path, $normalizedFormat, $targetDisk, $context, $requestedBy, $transferId, $queueTarget): void {
-                $pending = ExportarArchivoJob::dispatch(
-                    $tipo,
-                    $filters,
-                    $path,
-                    $normalizedFormat,
-                    $targetDisk,
-                    $context['database'],
-                    $context['connection'],
-                    $requestedBy,
-                    $transferId,
-                );
-                $pending->onConnection($queueTarget['connection']);
+        try {
+            $this->databaseManager->dispatchOnQueueDatabase(
+                static function () use ($tipo, $filters, $path, $normalizedFormat, $targetDisk, $context, $requestedBy, $transferId, $queueTarget): void {
+                    $pending = ExportarArchivoJob::dispatch(
+                        $tipo,
+                        $filters,
+                        $path,
+                        $normalizedFormat,
+                        $targetDisk,
+                        $context['database'],
+                        $context['connection'],
+                        $requestedBy,
+                        $transferId,
+                    );
+                    $pending->onConnection($queueTarget['connection']);
 
-                if ($queueTarget['queue'] !== null) {
-                    $pending->onQueue($queueTarget['queue']);
-                }
-            },
-            $context['connection'],
-            $queueTarget['connection'],
-        );
+                    if ($queueTarget['queue'] !== null) {
+                        $pending->onQueue($queueTarget['queue']);
+                    }
+                },
+                $context['connection'],
+                $queueTarget['connection'],
+            );
+        } catch (Throwable $e) {
+            $this->actualizarEstadoTransferencia($transferId, 'failed', $e->getMessage());
+
+            throw $e;
+        }
 
         return [
             'queued' => true,
@@ -343,7 +366,7 @@ class ImportExportQueueService
     }
 
     /**
-     * Remove expired queued export and failed import files from disk.
+     * Remove expired queued export, failed import, and orphaned queued import files from disk.
      */
     public function limpiarArchivosExpirados(
         string $disk = self::DEFAULT_DISK,
@@ -351,15 +374,22 @@ class ImportExportQueueService
     ): int {
         $storage = Storage::disk($disk);
         $cutoff = time() - max(1, $ttlSeconds);
+        $orphanImportCutoff = time() - max(self::DEFAULT_TRANSFER_TTL_SECONDS, $ttlSeconds);
         $deleted = 0;
 
-        foreach ([rtrim(self::EXPORTS_QUEUED_PREFIX, '/'), rtrim(self::IMPORTS_FAILED_PREFIX, '/')] as $directory) {
+        $directories = [
+            rtrim(self::EXPORTS_QUEUED_PREFIX, '/') => $cutoff,
+            rtrim(self::IMPORTS_FAILED_PREFIX, '/') => $cutoff,
+            rtrim(self::IMPORTS_QUEUED_PREFIX, '/') => $orphanImportCutoff,
+        ];
+
+        foreach ($directories as $directory => $directoryCutoff) {
             if (! $storage->exists($directory)) {
                 continue;
             }
 
             foreach ($storage->files($directory) as $file) {
-                if ($storage->lastModified($file) <= $cutoff && $storage->delete($file)) {
+                if ($storage->lastModified($file) <= $directoryCutoff && $storage->delete($file)) {
                     $deleted++;
                 }
             }

@@ -6,9 +6,7 @@ use Illuminate\Http\Request;
 use App\Models\Usuario;
 use Yajra\DataTables\DataTables;
 use Maatwebsite\Excel\Facades\Excel;
-use App\Services\CambiarGradoUsuarioService;
 use App\Services\ExportDataService;
-use App\Services\getPeriodoService;
 use App\Services\ImportExportQueueService;
 use App\Models\Grado;
 use App\Models\Grupo;
@@ -135,11 +133,8 @@ class UsuariosController extends Controller
             ->route("usuarios")
             ->with("success", "Usuario retirado correctamente.");
     }
-    public function importGrades(
-        Request $request,
-        CambiarGradoUsuarioService $cambiarGradoUsuarioService,
-        getPeriodoService $getPeriodoService,
-    ) {
+    public function importGrades(Request $request)
+    {
         $request->validate([
             "file" => "required|file|mimes:xlsx,csv|max:10240",
         ]);

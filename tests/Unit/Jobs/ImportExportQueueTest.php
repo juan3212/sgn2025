@@ -13,8 +13,6 @@ use App\Jobs\ExportarArchivoJob;
 use App\Jobs\ImportarArchivoJob;
 use App\Jobs\Middleware\SetSchoolDatabaseConnection;
 use App\Models\Usuario;
-use App\Services\CambiarGradoUsuarioService;
-use App\Services\getPeriodoService;
 use App\Services\ImportExportQueueService;
 use App\Services\SchoolDatabaseManager;
 use Illuminate\Database\Schema\Blueprint;
@@ -158,6 +156,13 @@ class ImportExportQueueTest extends TestCase
         $this->assertGreaterThan($importJob->timeout, $retryAfter);
         $this->assertGreaterThan($exportJob->timeout, $retryAfter);
         $this->assertGreaterThan($cicloJob->timeout, $retryAfter);
+
+        // Redis fallback also resolves to dedicated redis_long with retry_after > max timeout
+        Config::set('queue.default', 'redis');
+        $redisTarget = (new SchoolDatabaseManager)->resolveHeavyQueueTarget();
+        $this->assertSame('redis_long', $redisTarget['connection']);
+        $this->assertSame('heavy', $redisTarget['queue']);
+        $this->assertGreaterThan($cicloJob->timeout, (int) Config::get('queue.connections.redis_long.retry_after'));
     }
 
     public function test_no_global_env_calls_exist_in_new_and_updated_queue_classes(): void
@@ -496,7 +501,7 @@ class ImportExportQueueTest extends TestCase
         $usuariosController = new UsuariosController;
         $this->assertSame(302, $usuariosController->import(Request::create('/usuarios/import', 'POST', [], [], ['file' => UploadedFile::fake()->create('data.csv', 2, 'text/csv')]))->getStatusCode());
         $this->assertSame(302, $usuariosController->importTeachers(Request::create('/usuarios/import-teachers', 'POST', [], [], ['file' => UploadedFile::fake()->create('t.csv', 2, 'text/csv')]))->getStatusCode());
-        $this->assertSame(302, $usuariosController->importGrades(Request::create('/usuarios/import-grades', 'POST', [], [], ['file' => UploadedFile::fake()->create('g.csv', 2, 'text/csv')]), new CambiarGradoUsuarioService, new getPeriodoService)->getStatusCode());
+        $this->assertSame(302, $usuariosController->importGrades(Request::create('/usuarios/import-grades', 'POST', [], [], ['file' => UploadedFile::fake()->create('g.csv', 2, 'text/csv')]))->getStatusCode());
         $this->assertSame(302, $usuariosController->importChangePassword(Request::create('/usuarios/import-change-password', 'POST', [], [], ['file' => UploadedFile::fake()->create('p.csv', 2, 'text/csv')]))->getStatusCode());
 
         Queue::assertPushed(ImportarArchivoJob::class, 4);
@@ -726,6 +731,32 @@ class ImportExportQueueTest extends TestCase
         $this->assertSame(0, DB::table('jobs')->count());
         $this->assertSame(0, DB::table('failed_jobs')->count());
         Storage::disk('local')->assertExists('exports/queued/worker_switched.xlsx');
+    }
+
+    public function test_encolar_importacion_cleans_up_staged_file_and_marks_transfer_failed_when_dispatch_throws(): void
+    {
+        Storage::fake('local');
+
+        $failingDbManager = new class extends SchoolDatabaseManager
+        {
+            public function dispatchOnQueueDatabase(callable $dispatcher, ?string $connection = null, ?string $queueConnection = null): mixed
+            {
+                throw new RuntimeException('queue insert failed');
+            }
+        };
+
+        $service = new ImportExportQueueService($failingDbManager);
+        $upload = UploadedFile::fake()->create('orphan_test.csv', 2, 'text/csv');
+
+        $caught = false;
+        try {
+            $service->encolarImportacion(ImportExportQueueService::IMPORT_USUARIOS, $upload, 'local', 15);
+        } catch (RuntimeException $e) {
+            $caught = $e->getMessage() === 'queue insert failed';
+        }
+
+        $this->assertTrue($caught);
+        $this->assertEmpty(Storage::disk('local')->files('imports/queued'));
     }
 
     private function setupSqliteSchema(): void

@@ -7,6 +7,7 @@ use App\Services\CrearNuevoCicloService;
 use App\Services\SchoolDatabaseManager;
 use DomainException;
 use Illuminate\Pipeline\Pipeline;
+use Illuminate\Process\Exceptions\ProcessTimedOutException;
 use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Artisan;
@@ -18,6 +19,8 @@ use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use RuntimeException;
 use Spatie\Permission\PermissionRegistrar;
+use Symfony\Component\Process\Exception\ProcessTimedOutException as SymfonyProcessTimedOutException;
+use Symfony\Component\Process\Process as SymfonyProcess;
 use Tests\TestCase;
 
 class CrearNuevoCicloTest extends TestCase
@@ -379,6 +382,114 @@ class CrearNuevoCicloTest extends TestCase
         }, 'mysql', 'database_long');
 
         $this->assertSame('sgn2025', $dbDuringFallbackDispatch);
+    }
+
+    public function test_drops_database_and_deletes_temp_file_when_mysqldump_throws_process_timed_out_exception(): void
+    {
+        $capturedDumpFile = null;
+
+        Process::fake(function (PendingProcess $process) use (&$capturedDumpFile) {
+            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysqldump') {
+                foreach ($process->command as $arg) {
+                    if (is_string($arg) && str_starts_with($arg, '--result-file=')) {
+                        $capturedDumpFile = substr($arg, strlen('--result-file='));
+                    }
+                }
+
+                throw new ProcessTimedOutException(
+                    new SymfonyProcessTimedOutException(new SymfonyProcess(['mysqldump']), SymfonyProcessTimedOutException::TYPE_GENERAL),
+                    Process::result(output: '', errorOutput: 'mysqldump timed out', exitCode: 124),
+                );
+            }
+
+            return Process::result(output: '', exitCode: 0);
+        });
+
+        $caught = false;
+        try {
+            Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
+        } catch (ProcessTimedOutException) {
+            $caught = true;
+        }
+
+        $this->assertTrue($caught);
+        $this->assertContains('CREATE DATABASE `sgn2027` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci', $this->fakeDb->statements);
+        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
+        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
+        $this->assertNotNull($capturedDumpFile);
+        $this->assertFalse(is_file($capturedDumpFile));
+    }
+
+    public function test_drops_database_and_deletes_temp_file_when_mysql_import_throws_process_timed_out_exception(): void
+    {
+        $capturedDumpFile = null;
+
+        Process::fake(function (PendingProcess $process) use (&$capturedDumpFile) {
+            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysqldump') {
+                foreach ($process->command as $arg) {
+                    if (is_string($arg) && str_starts_with($arg, '--result-file=')) {
+                        $capturedDumpFile = substr($arg, strlen('--result-file='));
+                    }
+                }
+
+                return Process::result(output: '', exitCode: 0);
+            }
+
+            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysql') {
+                throw new ProcessTimedOutException(
+                    new SymfonyProcessTimedOutException(new SymfonyProcess(['mysql']), SymfonyProcessTimedOutException::TYPE_GENERAL),
+                    Process::result(output: '', errorOutput: 'mysql timed out', exitCode: 124),
+                );
+            }
+
+            return Process::result(output: '', exitCode: 0);
+        });
+
+        $caught = false;
+        try {
+            Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
+        } catch (ProcessTimedOutException) {
+            $caught = true;
+        }
+
+        $this->assertTrue($caught);
+        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
+        $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
+        $this->assertNotNull($capturedDumpFile);
+        $this->assertFalse(is_file($capturedDumpFile));
+    }
+
+    public function test_shares_total_timeout_budget_and_aborts_before_mysql_when_budget_is_exhausted(): void
+    {
+        $capturedDumpFile = null;
+
+        Process::fake(function (PendingProcess $process) use (&$capturedDumpFile) {
+            if (is_array($process->command) && ($process->command[0] ?? null) === 'mysqldump') {
+                foreach ($process->command as $arg) {
+                    if (is_string($arg) && str_starts_with($arg, '--result-file=')) {
+                        $capturedDumpFile = substr($arg, strlen('--result-file='));
+                    }
+                }
+
+                // Exhaust the 1-second shared budget during mysqldump
+                usleep(1_050_000);
+
+                return Process::result(output: '', exitCode: 0);
+            }
+
+            return Process::result(output: '', exitCode: 0);
+        });
+
+        $service = new CrearNuevoCicloService(new SchoolDatabaseManager, processTimeoutSeconds: 1);
+        $result = $service->ejecutar('2027');
+
+        $this->assertFalse($result['success']);
+        $this->assertStringContainsString('presupuesto de tiempo', (string) ($result['error'] ?? ''));
+        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
+        $this->assertNotNull($capturedDumpFile);
+        $this->assertFalse(is_file($capturedDumpFile));
+
+        Process::assertNotRan(fn (PendingProcess $process): bool => is_array($process->command) && ($process->command[0] ?? null) === 'mysql');
     }
 
     private function runJobThroughMiddleware(object $job, callable $handler): void

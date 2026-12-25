@@ -36,9 +36,14 @@ class CrearNuevoCicloService
 
     private SchoolDatabaseManager $databaseManager;
 
-    public function __construct(?SchoolDatabaseManager $databaseManager = null)
-    {
+    private int $processTimeoutSeconds;
+
+    public function __construct(
+        ?SchoolDatabaseManager $databaseManager = null,
+        int $processTimeoutSeconds = self::PROCESS_TIMEOUT_SECONDS,
+    ) {
         $this->databaseManager = $databaseManager ?? app(SchoolDatabaseManager::class);
+        $this->processTimeoutSeconds = max(1, $processTimeoutSeconds);
     }
 
     public function isValidYear(string $year): bool
@@ -197,25 +202,24 @@ class CrearNuevoCicloService
         // 2. Crear la nueva Base de Datos
         $emit('info', "Creando base de datos {$dbDestino}...");
         DB::connection($connection)->statement("CREATE DATABASE `{$dbDestino}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-
-        // 3. Clonar Estructura y Datos con Process (sin pipe de shell ni contraseña en argv)
-        $emit('info', 'Clonando tablas y datos (esto puede tardar unos segundos)...');
-
-        $cloneError = $this->cloneDatabase($connection, $dbOrigen, $dbDestino, $emit);
-        if ($cloneError !== null) {
-            DB::connection($connection)->statement("DROP DATABASE `{$dbDestino}`");
-
-            return ['success' => false, 'error' => $cloneError, 'origen' => $dbOrigen, 'destino' => $dbDestino];
-        }
-
-        // 4. Conectarse a la NUEVA base de datos para limpiar
-        $emit('info', "Limpiando datos antiguos en {$dbDestino}...");
+        $databaseCreated = true;
 
         $switchedToDestino = false;
         $foreignKeyChecksDisabled = false;
         $cleanupCompleted = false;
 
         try {
+            // 3. Clonar Estructura y Datos con Process (sin pipe de shell ni contraseña en argv)
+            $emit('info', 'Clonando tablas y datos (esto puede tardar unos segundos)...');
+
+            $cloneError = $this->cloneDatabase($connection, $dbOrigen, $dbDestino, $emit);
+            if ($cloneError !== null) {
+                return ['success' => false, 'error' => $cloneError, 'origen' => $dbOrigen, 'destino' => $dbDestino];
+            }
+
+            // 4. Conectarse a la NUEVA base de datos para limpiar
+            $emit('info', "Limpiando datos antiguos en {$dbDestino}...");
+
             // Marcar antes de mutar configuración para garantizar restauración en finally si falla la reconexión
             $switchedToDestino = true;
             $this->databaseManager->switchDatabase($connection, $dbDestino);
@@ -248,7 +252,7 @@ class CrearNuevoCicloService
                 $this->databaseManager->switchDatabase($connection, $dbOrigen);
             }
 
-            if (! $cleanupCompleted) {
+            if ($databaseCreated && ! $cleanupCompleted) {
                 try {
                     DB::connection($connection)->statement("DROP DATABASE `{$dbDestino}`");
                 } catch (Throwable) {
@@ -310,6 +314,7 @@ class CrearNuevoCicloService
         }
 
         $stream = null;
+        $deadline = microtime(true) + $this->processTimeoutSeconds;
 
         try {
             $dumpCommand = array_merge(
@@ -318,7 +323,7 @@ class CrearNuevoCicloService
                 ['--routines', '--result-file='.$dumpFile, $dbOrigen]
             );
 
-            $dumpResult = Process::timeout(self::PROCESS_TIMEOUT_SECONDS)->env($env)->run($dumpCommand);
+            $dumpResult = Process::timeout($this->processTimeoutSeconds)->env($env)->run($dumpCommand);
 
             if ($dumpResult->failed()) {
                 $error = 'Error al exportar la base de datos origen con mysqldump. Verifica que mysqldump esté instalado y las credenciales sean correctas.';
@@ -337,6 +342,19 @@ class CrearNuevoCicloService
                 return $error;
             }
 
+            $remainingSeconds = (int) floor($deadline - microtime(true));
+            if ($remainingSeconds < 1) {
+                $error = 'Se agotó el presupuesto de tiempo al clonar la base de datos antes de iniciar la importación con mysql.';
+                $emit('error', $error);
+                Log::error('CrearNuevoCiclo timeout budget exhausted before mysql import', [
+                    'origen' => $dbOrigen,
+                    'destino' => $dbDestino,
+                    'timeout_budget_seconds' => $this->processTimeoutSeconds,
+                ]);
+
+                return $error;
+            }
+
             $stream = fopen($dumpFile, 'rb');
             if ($stream === false) {
                 $error = 'No se pudo leer el archivo temporal de respaldo.';
@@ -347,7 +365,7 @@ class CrearNuevoCicloService
 
             $importCommand = array_merge(['mysql'], $connectionArgs, [$dbDestino]);
 
-            $importResult = Process::timeout(self::PROCESS_TIMEOUT_SECONDS)->env($env)->input($stream)->run($importCommand);
+            $importResult = Process::timeout($remainingSeconds)->env($env)->input($stream)->run($importCommand);
 
             if ($importResult->failed()) {
                 $error = 'Error al importar el respaldo en la nueva base de datos con mysql.';
