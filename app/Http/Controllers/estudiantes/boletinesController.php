@@ -10,7 +10,7 @@ use App\Models\Materia;
 use App\Models\NotaFinalMateria;
 use App\Models\NotaFinalCompetencia;
 use App\Models\Periodo;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Database\QueryException;
 use App\Models\ComentarioEstudiantePeriodo;
 class boletinesController extends Controller
 {
@@ -64,19 +64,24 @@ class boletinesController extends Controller
 
     private function getComments($periodo)
     {
-        $DByear = session()->get('school_year');
-        $comentariosDB = DB::table('information_schema.tables')
-        ->where('table_schema', 'sgn'.$DByear)
-        ->where('table_name', 'comentarios_estudiante_periodo')
-        ->first();
-        if($comentariosDB){
-            $comentarios = ComentarioEstudiantePeriodo::select('comentario')
-            ->where('estudiante_id', $this->estudianteID)
-            ->where('periodo_id', $periodo)
-            ->first();
-            return $comentarios;
-        }else{
-            return null;
+        try {
+            return ComentarioEstudiantePeriodo::select('comentario')
+                ->where('estudiante_id', $this->estudianteID)
+                ->where('periodo_id', $periodo)
+                ->first();
+        } catch (QueryException $e) {
+            $sqlState = $e->errorInfo[0] ?? (string) $e->getCode();
+
+            // 42S02: MySQL/MariaDB, 42P01: PostgreSQL, HY000 "no such table": SQLite
+            $isMissingTable = $sqlState === '42S02'
+                || $sqlState === '42P01'
+                || ($sqlState === 'HY000' && str_contains($e->getMessage(), 'no such table'));
+
+            if ($isMissingTable) {
+                return null;
+            }
+
+            throw $e;
         }
     }
 
