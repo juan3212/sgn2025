@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use App\Models\Actividad;
 use App\Models\Usuario;
 use App\Models\Nota;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\DB;
 use App\Models\Materia;
@@ -184,6 +185,19 @@ class notasActividadesController extends Controller
 
     public function render($materia_id, $competencia_id)
     {
+        $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
+
+        $materia = Materia::find($materia_id);
+        if (! $materia) {
+            abort(404, 'Materia no encontrada');
+        }
+        if (! $user->hasRole(['Super-Admin', 'administrador']) && (int) $materia->profesor_id !== (int) $user->id) {
+            abort(403, 'No autorizado para ver notas de esta materia');
+        }
+
         $this->materia_id = $materia_id;
         $this->competencia_id = $competencia_id;
         $this->getMateria();

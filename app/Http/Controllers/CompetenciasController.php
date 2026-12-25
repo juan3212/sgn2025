@@ -28,6 +28,9 @@ class CompetenciasController extends Controller
     public function  getUserData()
     {
         $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
         $this->user = $user; // Almacenar el objeto usuario para usos potenciales
         $this->isAdmin = $user->hasRole('Super-Admin');
         $this->isTeacher = $user->hasRole('profesor');

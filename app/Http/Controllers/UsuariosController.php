@@ -28,7 +28,6 @@ class UsuariosController extends Controller
 
     public function __construct()
     {
-        $this->user = auth()->user();
     }
 
     public function getUserData()
@@ -65,6 +64,12 @@ class UsuariosController extends Controller
 
     public function userData(Request $request)
     {
+        $user = auth()->user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
+        $this->user = $user;
+
         $usuarios = $this->getUserData();
         if ($request->grado) {
             $usuarios = $usuarios->where("grados.id", $request->grado);
@@ -75,11 +80,15 @@ class UsuariosController extends Controller
         if ($request->role) {
             $usuarios = $usuarios->where("roles.id", $request->role);
         }
-        if ($request->action == 'export') {
-            return $this->exportUsers($usuarios);
-        }
-        if($this->user->hasRole('profesor')) {
+        if ($this->user->hasRole('profesor') && ! $this->user->hasRole(['Super-Admin', 'administrador'])) {
             $usuarios = $usuarios->where("roles.id", 2);
+        }
+        if ($request->action == 'export') {
+            if (! $this->user->can('administrar usuarios')) {
+                abort(403, 'No autorizado para exportar usuarios');
+            }
+
+            return $this->exportUsers($usuarios);
         }
         $datatables = new DataTables();
         return $datatables

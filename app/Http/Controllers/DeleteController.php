@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -45,6 +46,26 @@ class DeleteController extends Controller
 
         if (!in_array($functionName, $allowedFunctions, true)) {
             return response()->json(['error' => 'Función no autorizada'], 403);
+        }
+
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['error' => 'No autenticado'], 401);
+        }
+
+        $controllerPermissions = [
+            'Materias' => 'administrar materias',
+            'Grados' => 'administrar grados',
+            'Usuarios' => 'administrar usuarios',
+            'Competencias' => 'administrar competencias',
+            'CompetenciasService' => 'administrar competencias',
+            'Actividades' => 'administrar actividades',
+            'RolesyPermisos' => $functionName === 'deletePermission' ? 'administrar permisos' : 'administrar roles',
+        ];
+
+        $requiredPermission = $controllerPermissions[$controllerName] ?? null;
+        if (! $requiredPermission || ! $user->can($requiredPermission)) {
+            return response()->json(['error' => 'No autorizado para eliminar este recurso'], 403);
         }
         
         if($isService){
@@ -95,6 +116,25 @@ class DeleteController extends Controller
         
         if (!in_array($modelName, $allowedModels)) {
             return response()->json(['error' => 'Modelo no autorizado'], 403);
+        }
+
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(['error' => 'No autenticado'], 401);
+        }
+
+        $modelPermissions = [
+            'Materia' => 'administrar materias',
+            'Usuario' => 'administrar usuarios',
+            'Competencia' => 'administrar competencias',
+            'CompetenciaService' => 'administrar competencias',
+            'Grado' => 'administrar grados',
+            'Actividad' => 'administrar actividades',
+        ];
+
+        $requiredPermission = $modelPermissions[$modelName] ?? null;
+        if (! $requiredPermission || ! $user->can($requiredPermission)) {
+            return response()->json(['error' => 'No autorizado para eliminar estos recursos'], 403);
         }
         
         try {

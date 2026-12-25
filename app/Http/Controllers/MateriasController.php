@@ -28,13 +28,14 @@ class MateriasController extends Controller
 
     public function __construct()
     {
-        $this->mostrarNotasService = new MostrarNotasService();
-        $this->getUserData();
     }
 
     public function getUserData()
     {
         $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
         $this->user = $user; // Almacenar el objeto usuario para usos potenciales
         $this->isAdmin = $user->hasRole('Super-Admin');
         $this->isTeacher = $user->hasRole('profesor');
@@ -84,6 +85,7 @@ class MateriasController extends Controller
 
     public function data()
     {
+        $this->mostrarNotasService ??= new MostrarNotasService();
         $query = $this->loadData();
 
         return datatables()->eloquent($query)
@@ -121,6 +123,7 @@ class MateriasController extends Controller
     }
 
     public function render(){
+        $this->getUserData();
         $periodo = $this->getPeriodo();
         return view('dashboard', [
             'periodo' => $periodo,

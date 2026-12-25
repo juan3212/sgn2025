@@ -7,6 +7,7 @@ use Illuminate\Http\Request;
 use App\Services\MostrarNotasService;
 use App\Models\Materia;
 use App\Models\UsuarioGrado;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Blade;
 use App\View\Components\progressBar;
 
@@ -42,6 +43,19 @@ class NotasEstudiantes extends Controller
     }
     public function dataOfEstudiante(Request $request)
     {
+        $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
+
+        $materia = $this->dataOfMateria($request->materia);
+        if (! $materia) {
+            abort(404, 'Materia no encontrada');
+        }
+        if (! $user->hasRole(['Super-Admin', 'administrador']) && (int) $materia->profesor_id !== (int) $user->id) {
+            abort(403, 'No autorizado para ver notas de esta materia');
+        }
+
         $estudiante = $this->getEstudiantes($request->materia);
         $this->periodo = $request->periodo;
         $this->materia = $request->materia;

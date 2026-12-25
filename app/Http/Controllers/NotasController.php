@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use App\Models\Usuario;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Foundation\Validation\ValidatesRequests;
 use Illuminate\Support\Facades\Validator;
@@ -27,6 +28,7 @@ class NotasController extends Controller
                 "actividades.descripcion",
                 "materias.grado_id",
                 "materias.grupo_id",
+                "materias.profesor_id",
             )
             ->where("actividades.id", $actividad_id)
             ->first();
@@ -34,9 +36,28 @@ class NotasController extends Controller
         return $data;
     }
 
+    private function authorizeActividad($actividad_id)
+    {
+        $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
+
+        $data = $this->getDataWithActivities($actividad_id);
+        if (! $data) {
+            abort(404, 'Actividad no encontrada');
+        }
+
+        if (! $user->hasRole(['Super-Admin', 'administrador']) && (int) $data->profesor_id !== (int) $user->id) {
+            abort(403, 'No autorizado para acceder a esta actividad');
+        }
+
+        return $data;
+    }
+
     public function getStudents(Request $request)
     {
-        $data = $this->getDataWithActivities($request->actividad_id);
+        $data = $this->authorizeActividad($request->actividad_id);
         $this->grupo_id = $data->grupo_id;
         $this->grado_id = $data->grado_id;
         $this->actividad_id = $data->actividad_id;
@@ -189,6 +210,8 @@ class NotasController extends Controller
 
     public function render($actividad_id)
     {
+        $this->authorizeActividad($actividad_id);
+
         return view("notas", ["actividad_id" => $actividad_id]);
     }
 }
