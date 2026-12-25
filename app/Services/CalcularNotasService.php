@@ -94,4 +94,160 @@ class CalcularNotasService
         return $notaFinal;
 
     }
+
+    /**
+     * Calcula en lote los promedios por (estudiante, materia, competencia) con la misma
+     * semántica de calcularNotasCompetencia(): filtra observacion IS NULL, exige enlace
+     * en materia_has_competencia por competencia_id y redondea con promedioNotas().
+     *
+     * @param  array<int|string, array{estudiante: int, materia: int, competencia: int}>  $combinaciones
+     * @return array<string, float|int> Mapa keyed por "{estudiante}:{materia}:{competencia}"
+     */
+    public function calcularNotasCompetenciasBatch(array $combinaciones): array
+    {
+        if ($combinaciones === []) {
+            return [];
+        }
+
+        $resultados = [];
+        $porEstudiante = [];
+
+        foreach ($combinaciones as $combo) {
+            $estudianteId = (int) $combo['estudiante'];
+            $materiaId = (int) $combo['materia'];
+            $competenciaId = (int) $combo['competencia'];
+            $key = "{$estudianteId}:{$materiaId}:{$competenciaId}";
+
+            $resultados[$key] = 0;
+            $porEstudiante[$estudianteId][$key] = [
+                'materia' => $materiaId,
+                'competencia' => $competenciaId,
+            ];
+        }
+
+        foreach (array_chunk($porEstudiante, 200, true) as $chunkEstudiantes) {
+            $estudianteIds = array_keys($chunkEstudiantes);
+            $materiaIds = [];
+            $competenciaIds = [];
+            $targetKeys = [];
+
+            foreach ($chunkEstudiantes as $combosEstudiante) {
+                foreach ($combosEstudiante as $key => $meta) {
+                    $targetKeys[$key] = true;
+                    $materiaIds[$meta['materia']] = true;
+                    $competenciaIds[$meta['competencia']] = true;
+                }
+            }
+
+            $rows = DB::table('notas')
+                ->select(
+                    'notas.estudiante_id',
+                    'actividades.materia_id',
+                    'actividades.competencia_id',
+                    'notas.valor'
+                )
+                ->join('actividades', 'notas.actividad_id', '=', 'actividades.id')
+                ->whereIn('notas.estudiante_id', $estudianteIds)
+                ->whereIn('actividades.materia_id', array_keys($materiaIds))
+                ->whereIn('actividades.competencia_id', array_keys($competenciaIds))
+                ->whereNull('notas.observacion')
+                ->whereExists(function ($query) {
+                    $query->select(DB::raw(1))
+                        ->from('materia_has_competencia')
+                        ->whereColumn('materia_has_competencia.competencia_id', 'actividades.competencia_id');
+                })
+                ->orderBy('notas.id')
+                ->get();
+
+            $valoresPorKey = [];
+            foreach ($rows as $row) {
+                $key = ((int) $row->estudiante_id).':'.((int) $row->materia_id).':'.((int) $row->competencia_id);
+                if (! isset($targetKeys[$key])) {
+                    continue;
+                }
+                $valoresPorKey[$key][] = $row->valor;
+            }
+
+            foreach ($valoresPorKey as $key => $valores) {
+                $resultados[$key] = $this->promedioNotas($valores);
+            }
+        }
+
+        return $resultados;
+    }
+
+    /**
+     * Calcula en lote las notas finales de materia por periodo con la misma semántica de
+     * calcularNotasMateriaPeriodo(): suma nota_final persistidas en notas_finales_competencias
+     * filtradas por estudiante, materia y competencias.periodo_id.
+     *
+     * @param  array<int|string, array{estudiante: int, materia: int, periodo: int}>  $combinaciones
+     * @return array<string, float|int> Mapa keyed por "{estudiante}:{materia}:{periodo}"
+     */
+    public function calcularNotasMateriasPeriodoBatch(array $combinaciones): array
+    {
+        if ($combinaciones === []) {
+            return [];
+        }
+
+        $resultados = [];
+        $porEstudiante = [];
+
+        foreach ($combinaciones as $combo) {
+            $estudianteId = (int) $combo['estudiante'];
+            $materiaId = (int) $combo['materia'];
+            $periodoId = (int) $combo['periodo'];
+            $key = "{$estudianteId}:{$materiaId}:{$periodoId}";
+
+            $resultados[$key] = 0;
+            $porEstudiante[$estudianteId][$key] = [
+                'materia' => $materiaId,
+                'periodo' => $periodoId,
+            ];
+        }
+
+        foreach (array_chunk($porEstudiante, 200, true) as $chunkEstudiantes) {
+            $estudianteIds = array_keys($chunkEstudiantes);
+            $materiaIds = [];
+            $periodoIds = [];
+            $targetKeys = [];
+
+            foreach ($chunkEstudiantes as $combosEstudiante) {
+                foreach ($combosEstudiante as $key => $meta) {
+                    $targetKeys[$key] = true;
+                    $materiaIds[$meta['materia']] = true;
+                    $periodoIds[$meta['periodo']] = true;
+                }
+            }
+
+            $rows = DB::table('notas_finales_competencias')
+                ->select(
+                    'notas_finales_competencias.estudiante_id',
+                    'notas_finales_competencias.materia_id',
+                    'competencias.periodo_id',
+                    'notas_finales_competencias.nota_final'
+                )
+                ->join('competencias', 'notas_finales_competencias.competencia_id', '=', 'competencias.id')
+                ->whereIn('notas_finales_competencias.estudiante_id', $estudianteIds)
+                ->whereIn('notas_finales_competencias.materia_id', array_keys($materiaIds))
+                ->whereIn('competencias.periodo_id', array_keys($periodoIds))
+                ->orderBy('notas_finales_competencias.id')
+                ->get();
+
+            $valoresPorKey = [];
+            foreach ($rows as $row) {
+                $key = ((int) $row->estudiante_id).':'.((int) $row->materia_id).':'.((int) $row->periodo_id);
+                if (! isset($targetKeys[$key])) {
+                    continue;
+                }
+                $valoresPorKey[$key][] = $row->nota_final;
+            }
+
+            foreach ($valoresPorKey as $key => $valores) {
+                $resultados[$key] = array_sum($valores);
+            }
+        }
+
+        return $resultados;
+    }
 }

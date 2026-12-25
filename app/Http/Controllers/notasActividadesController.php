@@ -152,24 +152,28 @@ class notasActividadesController extends Controller
         DB::beginTransaction();
 
         try {
+            $notasPorClave = [];
             foreach ($request->notas as $nota) {
-                DB::table("notas")->updateOrInsert(
-                    [
-                        "estudiante_id" => $nota["estudiante_id"],
-                        "actividad_id" => $nota["actividad_id"],
-                    ],
-                    [
-                        "valor" => $nota["valor"],
-                        "observacion" => $nota["observacion"],
-                    ],
-                );
+                $key = ((int) $nota["estudiante_id"]) . ":" . ((int) $nota["actividad_id"]);
+                $notasPorClave[$key] = [
+                    "estudiante_id" => (int) $nota["estudiante_id"],
+                    "actividad_id" => (int) $nota["actividad_id"],
+                    "valor" => $nota["valor"],
+                    "observacion" => $nota["observacion"] ?? null,
+                ];
+            }
 
-                $save = new NotaFinalService(
-                    $nota["valor"],
-                    $nota["actividad_id"],
-                    $nota["estudiante_id"],
-                );
-                $save->updateNotaFinal();
+            $notasRows = array_values($notasPorClave);
+            if ($notasRows !== []) {
+                foreach (array_chunk($notasRows, 500) as $chunk) {
+                    DB::table("notas")->upsert(
+                        $chunk,
+                        ["estudiante_id", "actividad_id"],
+                        ["valor", "observacion"],
+                    );
+                }
+
+                NotaFinalService::updateNotasFinalesBatch($notasRows);
             }
 
             DB::commit();

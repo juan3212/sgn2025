@@ -134,23 +134,34 @@ class NotasController extends Controller
 
             DB::beginTransaction();
             try {
-                foreach ($notasData as $nota) {
-                    DB::table("notas")->updateOrInsert(
-                        [
-                            "estudiante_id" => $nota["id"],
-                            "actividad_id" => $this->actividad_id,
-                        ],
-                        [
-                            "valor" => $nota["valor"],
-                        ],
-                    );
+                $notasPorClave = [];
+                $actividadKey = is_numeric($this->actividad_id)
+                    ? (string) (int) $this->actividad_id
+                    : trim((string) $this->actividad_id);
 
-                    $save = new NotaFinalService(
-                        $nota["valor"],
-                        $this->actividad_id,
-                        $nota["id"],
-                    );
-                    $save->updateNotaFinal();
+                foreach ($notasData as $nota) {
+                    $estudianteKey = is_numeric($nota["id"])
+                        ? (string) (int) $nota["id"]
+                        : trim((string) $nota["id"]);
+                    $key = $estudianteKey . ":" . $actividadKey;
+                    $notasPorClave[$key] = [
+                        "estudiante_id" => $nota["id"],
+                        "actividad_id" => $this->actividad_id,
+                        "valor" => $nota["valor"],
+                    ];
+                }
+
+                $notasRows = array_values($notasPorClave);
+                if ($notasRows !== []) {
+                    foreach (array_chunk($notasRows, 500) as $chunk) {
+                        DB::table("notas")->upsert(
+                            $chunk,
+                            ["estudiante_id", "actividad_id"],
+                            ["valor"],
+                        );
+                    }
+
+                    NotaFinalService::updateNotasFinalesBatch($notasRows);
                 }
                 DB::commit();
 
