@@ -9,6 +9,7 @@ use App\Services\CalcularNotasService;
 
 class NotaFinalService
 {
+    private const BATCH_CHUNK_SIZE = 500;
 
     public $nota;
     public $actividadId;
@@ -98,9 +99,9 @@ class NotaFinalService
 
     public function updateNotaFinal()
     {
-        $notaCompetencia = $this->updateNotaFinalCompetencia();
-        try{
-            DB::beginTransaction();
+        DB::transaction(function (): void {
+            $notaCompetencia = $this->updateNotaFinalCompetencia();
+
             DB::table('notas_finales_competencias')->upsert(
                 [
                     [
@@ -113,6 +114,7 @@ class NotaFinalService
                 ['estudiante_id', 'materia_id', 'competencia_id'],
                 ['nota_final']
             );
+
             $notaMateria = $this->calcularNotaFinalMateria();
 
             DB::table('notas_finales_materias')->upsert(
@@ -127,11 +129,7 @@ class NotaFinalService
                 ['estudiante_id', 'materia_id', 'periodo_id'],
                 ['nota_final']
             );
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw $e;
-        }
+        });
     }
 
     /**
@@ -140,7 +138,13 @@ class NotaFinalService
      * afectados, manteniendo paridad exacta (incluyendo redondeo DECIMAL(8,2) en competencias)
      * con el flujo secuencial de updateNotaFinal().
      *
+     * Todas las lecturas y escrituras se ejecutan dentro de una misma transacción (capturando
+     * cualquier \Throwable) y los lotes se ordenan de forma determinista por clave única antes
+     * de upsert() para minimizar riesgo de deadlocks concurrentes.
+     *
      * @param  array<int, array{estudiante_id: int|string, actividad_id: int|string}>  $items
+     *
+     * @throws \RuntimeException Si alguna actividad no existe o no tiene competencia asociada.
      */
     public static function updateNotasFinalesBatch(array $items): void
     {
@@ -148,78 +152,89 @@ class NotaFinalService
             return;
         }
 
-        $actividadIds = [];
-        foreach ($items as $item) {
-            $actividadIds[(int) $item['actividad_id']] = true;
-        }
-
-        $actividades = DB::table('actividades')
-            ->select(
-                'actividades.id as actividad_id',
-                'actividades.materia_id',
-                'actividades.competencia_id',
-                'competencias.porcentaje as competencia_porcentaje',
-                'competencias.periodo_id as competencia_periodo_id'
-            )
-            ->join('competencias', 'actividades.competencia_id', '=', 'competencias.id')
-            ->whereIn('actividades.id', array_keys($actividadIds))
-            ->get()
-            ->keyBy('actividad_id');
-
-        $competenciasAfectadas = [];
-        $materiasAfectadas = [];
-
-        foreach ($items as $item) {
-            $actividadId = (int) $item['actividad_id'];
-            $estudianteId = (int) $item['estudiante_id'];
-            $actividad = $actividades->get($actividadId);
-
-            if (! $actividad) {
-                throw new \RuntimeException("Actividad no encontrada: {$actividadId}");
+        DB::transaction(function () use ($items): void {
+            $actividadIds = [];
+            foreach ($items as $item) {
+                $actividadIds[(int) $item['actividad_id']] = true;
             }
 
-            $materiaId = (int) $actividad->materia_id;
-            $competenciaId = (int) $actividad->competencia_id;
-            $periodoId = (int) $actividad->competencia_periodo_id;
-            $porcentaje = $actividad->competencia_porcentaje / 100;
+            $actividades = [];
+            foreach (array_chunk(array_keys($actividadIds), self::BATCH_CHUNK_SIZE) as $chunkActividadIds) {
+                $rows = DB::table('actividades')
+                    ->select(
+                        'actividades.id as actividad_id',
+                        'actividades.materia_id',
+                        'actividades.competencia_id',
+                        'competencias.porcentaje as competencia_porcentaje',
+                        'competencias.periodo_id as competencia_periodo_id'
+                    )
+                    ->join('competencias', 'actividades.competencia_id', '=', 'competencias.id')
+                    ->whereIn('actividades.id', $chunkActividadIds)
+                    ->get();
 
-            $compKey = "{$estudianteId}:{$materiaId}:{$competenciaId}";
-            if (! isset($competenciasAfectadas[$compKey])) {
-                $competenciasAfectadas[$compKey] = [
-                    'estudiante' => $estudianteId,
-                    'materia' => $materiaId,
-                    'competencia' => $competenciaId,
-                    'porcentaje' => $porcentaje,
+                foreach ($rows as $row) {
+                    $actividades[(int) $row->actividad_id] = $row;
+                }
+            }
+
+            $competenciasAfectadas = [];
+            $materiasAfectadas = [];
+
+            foreach ($items as $item) {
+                $actividadId = (int) $item['actividad_id'];
+                $estudianteId = (int) $item['estudiante_id'];
+                $actividad = $actividades[$actividadId] ?? null;
+
+                if (! $actividad) {
+                    throw new \RuntimeException("Actividad no encontrada: {$actividadId}");
+                }
+
+                $materiaId = (int) $actividad->materia_id;
+                $competenciaId = (int) $actividad->competencia_id;
+                $periodoId = (int) $actividad->competencia_periodo_id;
+                $porcentaje = $actividad->competencia_porcentaje / 100;
+
+                $compKey = "{$estudianteId}:{$materiaId}:{$competenciaId}";
+                if (! isset($competenciasAfectadas[$compKey])) {
+                    $competenciasAfectadas[$compKey] = [
+                        'estudiante' => $estudianteId,
+                        'materia' => $materiaId,
+                        'competencia' => $competenciaId,
+                        'porcentaje' => $porcentaje,
+                    ];
+                }
+
+                $matKey = "{$estudianteId}:{$materiaId}:{$periodoId}";
+                if (! isset($materiasAfectadas[$matKey])) {
+                    $materiasAfectadas[$matKey] = [
+                        'estudiante' => $estudianteId,
+                        'materia' => $materiaId,
+                        'periodo' => $periodoId,
+                    ];
+                }
+            }
+
+            $calcularNotas = new CalcularNotasService;
+            $promediosCompetencias = $calcularNotas->calcularNotasCompetenciasBatch($competenciasAfectadas);
+
+            $competenciaRows = [];
+            foreach ($competenciasAfectadas as $compKey => $meta) {
+                $nuevaNota = $promediosCompetencias[$compKey] ?? 0;
+                $competenciaRows[] = [
+                    'estudiante_id' => $meta['estudiante'],
+                    'materia_id' => $meta['materia'],
+                    'competencia_id' => $meta['competencia'],
+                    'nota_final' => $nuevaNota * $meta['porcentaje'],
                 ];
             }
 
-            $matKey = "{$estudianteId}:{$materiaId}:{$periodoId}";
-            if (! isset($materiasAfectadas[$matKey])) {
-                $materiasAfectadas[$matKey] = [
-                    'estudiante' => $estudianteId,
-                    'materia' => $materiaId,
-                    'periodo' => $periodoId,
-                ];
-            }
-        }
+            usort($competenciaRows, static function (array $a, array $b): int {
+                return ($a['estudiante_id'] <=> $b['estudiante_id'])
+                    ?: ($a['materia_id'] <=> $b['materia_id'])
+                    ?: ($a['competencia_id'] <=> $b['competencia_id']);
+            });
 
-        $calcularNotas = new CalcularNotasService();
-        $promediosCompetencias = $calcularNotas->calcularNotasCompetenciasBatch($competenciasAfectadas);
-
-        $competenciaRows = [];
-        foreach ($competenciasAfectadas as $compKey => $meta) {
-            $nuevaNota = $promediosCompetencias[$compKey] ?? 0;
-            $competenciaRows[] = [
-                'estudiante_id' => $meta['estudiante'],
-                'materia_id' => $meta['materia'],
-                'competencia_id' => $meta['competencia'],
-                'nota_final' => $nuevaNota * $meta['porcentaje'],
-            ];
-        }
-
-        DB::beginTransaction();
-        try {
-            foreach (array_chunk($competenciaRows, 500) as $chunk) {
+            foreach (array_chunk($competenciaRows, self::BATCH_CHUNK_SIZE) as $chunk) {
                 DB::table('notas_finales_competencias')->upsert(
                     $chunk,
                     ['estudiante_id', 'materia_id', 'competencia_id'],
@@ -241,18 +256,19 @@ class NotaFinalService
                 ];
             }
 
-            foreach (array_chunk($materiaRows, 500) as $chunk) {
+            usort($materiaRows, static function (array $a, array $b): int {
+                return ($a['estudiante_id'] <=> $b['estudiante_id'])
+                    ?: ($a['materia_id'] <=> $b['materia_id'])
+                    ?: ($a['periodo_id'] <=> $b['periodo_id']);
+            });
+
+            foreach (array_chunk($materiaRows, self::BATCH_CHUNK_SIZE) as $chunk) {
                 DB::table('notas_finales_materias')->upsert(
                     $chunk,
                     ['estudiante_id', 'materia_id', 'periodo_id'],
                     ['nota_final']
                 );
             }
-
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw $e;
-        }
+        });
     }
 }

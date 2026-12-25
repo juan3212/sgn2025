@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use App\Models\Actividad;
 use App\Models\Usuario;
 use App\Models\Nota;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Facades\DB;
 use App\Models\Materia;
@@ -14,6 +15,10 @@ use App\Services\NotaFinalService;
 class notasActividadesController extends Controller
 {
     //
+    private const MAX_BATCH_SIZE = 2000;
+
+    private const UPSERT_CHUNK_SIZE = 500;
+
     public $materia_id;
     public $competencia_id;
     public $grado;
@@ -125,10 +130,24 @@ class notasActividadesController extends Controller
         ];
     }
 
+    /**
+     * Guarda en lote las notas de varias actividades y recalcula notas finales una sola vez
+     * por combinación afectada.
+     *
+     * Contrato de `observacion`:
+     * - Si la clave `observacion` está presente (string o `null`), se actualiza `valor` y `observacion`.
+     * - Si la clave `observacion` se omite, se actualiza únicamente `valor` preservando cualquier
+     *   observación preexistente en BD (e insertando `NULL` en filas nuevas).
+     */
     public function saveNotasActividades(Request $request)
     {
+        $user = Auth::user();
+        if (! $user) {
+            abort(401, "No autenticado");
+        }
+
         $validator = Validator::make($request->all(), [
-            "notas" => "required|array",
+            "notas" => "required|array|max:" . self::MAX_BATCH_SIZE,
             "notas.*.estudiante_id" => "required|integer",
             "notas.*.actividad_id" => "required|integer",
             "notas.*.valor" => "required|numeric|between:0,10",
@@ -149,23 +168,64 @@ class notasActividadesController extends Controller
             );
         }
 
-        DB::beginTransaction();
+        $notasPorClave = [];
+        foreach ($request->notas as $nota) {
+            $estudianteId = (int) $nota["estudiante_id"];
+            $actividadId = (int) $nota["actividad_id"];
+            $key = "{$estudianteId}:{$actividadId}";
+            $hasObservacion = array_key_exists("observacion", $nota);
 
-        try {
-            $notasPorClave = [];
-            foreach ($request->notas as $nota) {
-                $key = ((int) $nota["estudiante_id"]) . ":" . ((int) $nota["actividad_id"]);
+            if (isset($notasPorClave[$key])) {
+                $notasPorClave[$key]["valor"] = $nota["valor"];
+                if ($hasObservacion) {
+                    $notasPorClave[$key]["has_observacion"] = true;
+                    $notasPorClave[$key]["observacion"] = $nota["observacion"];
+                }
+            } else {
                 $notasPorClave[$key] = [
-                    "estudiante_id" => (int) $nota["estudiante_id"],
-                    "actividad_id" => (int) $nota["actividad_id"],
+                    "estudiante_id" => $estudianteId,
+                    "actividad_id" => $actividadId,
                     "valor" => $nota["valor"],
-                    "observacion" => $nota["observacion"] ?? null,
+                    "has_observacion" => $hasObservacion,
+                    "observacion" => $hasObservacion ? $nota["observacion"] : null,
                 ];
             }
+        }
 
-            $notasRows = array_values($notasPorClave);
-            if ($notasRows !== []) {
-                foreach (array_chunk($notasRows, 500) as $chunk) {
+        $notasRows = array_values($notasPorClave);
+        usort($notasRows, static function (array $a, array $b): int {
+            return ($a["estudiante_id"] <=> $b["estudiante_id"])
+                ?: ($a["actividad_id"] <=> $b["actividad_id"]);
+        });
+
+        $this->authorizeSaveNotasActividades($user, $notasRows);
+
+        try {
+            DB::transaction(function () use ($notasRows): void {
+                if ($notasRows === []) {
+                    return;
+                }
+
+                $rowsConObservacion = [];
+                $rowsSinObservacion = [];
+                foreach ($notasRows as $row) {
+                    if ($row["has_observacion"]) {
+                        $rowsConObservacion[] = [
+                            "estudiante_id" => $row["estudiante_id"],
+                            "actividad_id" => $row["actividad_id"],
+                            "valor" => $row["valor"],
+                            "observacion" => $row["observacion"],
+                        ];
+                    } else {
+                        $rowsSinObservacion[] = [
+                            "estudiante_id" => $row["estudiante_id"],
+                            "actividad_id" => $row["actividad_id"],
+                            "valor" => $row["valor"],
+                        ];
+                    }
+                }
+
+                foreach (array_chunk($rowsConObservacion, self::UPSERT_CHUNK_SIZE) as $chunk) {
                     DB::table("notas")->upsert(
                         $chunk,
                         ["estudiante_id", "actividad_id"],
@@ -173,27 +233,116 @@ class notasActividadesController extends Controller
                     );
                 }
 
-                NotaFinalService::updateNotasFinalesBatch($notasRows);
-            }
+                foreach (array_chunk($rowsSinObservacion, self::UPSERT_CHUNK_SIZE) as $chunk) {
+                    DB::table("notas")->upsert(
+                        $chunk,
+                        ["estudiante_id", "actividad_id"],
+                        ["valor"],
+                    );
+                }
 
-            DB::commit();
+                NotaFinalService::updateNotasFinalesBatch($notasRows);
+            });
+
             return response()->json([
                 "success" => true,
                 "message" => "Notas guardadas exitosamente",
                 "count" => count($request->notas),
             ]);
-        } catch (\Exception $e) {
-            DB::rollBack();
-            return response()->json(
-                [
-                    "success" => false,
-                    "message" => "Error al guardar las notas",
-                    "error_type" => "server",
-                    "errors" => $e->getMessage(),
-                    "data" => $request->all(),
-                ],
-                500,
-            );
+        } catch (\Throwable $e) {
+            report($e);
+
+            $response = [
+                "success" => false,
+                "message" => "Error al guardar las notas",
+                "error_type" => "server",
+            ];
+            if (config("app.debug")) {
+                $response["errors"] = $e->getMessage();
+                $response["data"] = $request->all();
+            }
+
+            return response()->json($response, 500);
+        }
+    }
+
+    /**
+     * Verifica existencia de todas las actividades del lote y, para usuarios sin rol
+     * administrativo, titularidad sobre cada materia y pertenencia de cada estudiante
+     * al grado/grupo correspondiente.
+     *
+     * @param  array<int, array{estudiante_id: int, actividad_id: int}>  $notasRows
+     */
+    private function authorizeSaveNotasActividades($user, array $notasRows): void
+    {
+        if ($notasRows === []) {
+            return;
+        }
+
+        $actividadIds = array_values(array_unique(array_column($notasRows, "actividad_id")));
+        $actividades = [];
+
+        foreach (array_chunk($actividadIds, self::UPSERT_CHUNK_SIZE) as $chunkIds) {
+            $rows = DB::table("actividades")
+                ->join("materias", "actividades.materia_id", "=", "materias.id")
+                ->whereIn("actividades.id", $chunkIds)
+                ->select(
+                    "actividades.id",
+                    "materias.profesor_id",
+                    "materias.grado_id",
+                    "materias.grupo_id",
+                )
+                ->get();
+
+            foreach ($rows as $row) {
+                $actividades[(int) $row->id] = $row;
+            }
+        }
+
+        if (count($actividades) !== count($actividadIds)) {
+            abort(404, "Actividad no encontrada");
+        }
+
+        if ($user->hasRole(["Super-Admin", "administrador"])) {
+            return;
+        }
+
+        foreach ($actividades as $actividad) {
+            if ((int) $actividad->profesor_id !== (int) $user->id) {
+                abort(403, "No autorizado para modificar notas de estas actividades");
+            }
+        }
+
+        $estudiantesPorGrupo = [];
+        foreach ($notasRows as $row) {
+            $actividad = $actividades[$row["actividad_id"]];
+            $grupoKey = ((int) $actividad->grado_id) . ":" . ((int) $actividad->grupo_id);
+            if (! isset($estudiantesPorGrupo[$grupoKey])) {
+                $estudiantesPorGrupo[$grupoKey] = [
+                    "grado_id" => (int) $actividad->grado_id,
+                    "grupo_id" => (int) $actividad->grupo_id,
+                    "estudiantes" => [],
+                ];
+            }
+            $estudiantesPorGrupo[$grupoKey]["estudiantes"][$row["estudiante_id"]] = true;
+        }
+
+        foreach ($estudiantesPorGrupo as $grupo) {
+            $estudianteIds = array_keys($grupo["estudiantes"]);
+            $autorizados = 0;
+
+            foreach (array_chunk($estudianteIds, self::UPSERT_CHUNK_SIZE) as $chunkIds) {
+                $autorizados += DB::table("usuario_grado")
+                    ->where("grado_id", $grupo["grado_id"])
+                    ->where("grupo_id", $grupo["grupo_id"])
+                    ->whereIn("usuario_id", $chunkIds)
+                    ->distinct()
+                    ->count("usuario_id");
+            }
+
+            if ($autorizados !== count($estudianteIds)) {
+                abort(403, "No autorizado para modificar notas de estudiantes fuera de este grupo");
+            }
         }
     }
 

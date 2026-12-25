@@ -8,6 +8,10 @@ use Illuminate\Support\Facades\DB;
 
 class CalcularNotasService
 {
+    private const BATCH_STUDENT_CHUNK_SIZE = 200;
+
+    private const BATCH_COMPETENCIA_CHUNK_SIZE = 100;
+
     public function promedioNotas(Array $notas)
     {
         $notasSuma = array_sum($notas);
@@ -110,7 +114,7 @@ class CalcularNotasService
         }
 
         $resultados = [];
-        $porEstudiante = [];
+        $porMateria = [];
 
         foreach ($combinaciones as $combo) {
             $estudianteId = (int) $combo['estudiante'];
@@ -119,57 +123,59 @@ class CalcularNotasService
             $key = "{$estudianteId}:{$materiaId}:{$competenciaId}";
 
             $resultados[$key] = 0;
-            $porEstudiante[$estudianteId][$key] = [
-                'materia' => $materiaId,
-                'competencia' => $competenciaId,
-            ];
+            $porMateria[$materiaId][$competenciaId][$estudianteId] = $key;
         }
 
-        foreach (array_chunk($porEstudiante, 200, true) as $chunkEstudiantes) {
-            $estudianteIds = array_keys($chunkEstudiantes);
-            $materiaIds = [];
-            $competenciaIds = [];
-            $targetKeys = [];
-
-            foreach ($chunkEstudiantes as $combosEstudiante) {
-                foreach ($combosEstudiante as $key => $meta) {
-                    $targetKeys[$key] = true;
-                    $materiaIds[$meta['materia']] = true;
-                    $competenciaIds[$meta['competencia']] = true;
+        foreach ($porMateria as $materiaId => $porCompetencia) {
+            foreach (array_chunk(array_keys($porCompetencia), self::BATCH_COMPETENCIA_CHUNK_SIZE) as $chunkCompetenciaIds) {
+                $estudiantesDelChunk = [];
+                foreach ($chunkCompetenciaIds as $competenciaId) {
+                    foreach ($porCompetencia[$competenciaId] as $estudianteId => $key) {
+                        $estudiantesDelChunk[$estudianteId][$key] = true;
+                    }
                 }
-            }
 
-            $rows = DB::table('notas')
-                ->select(
-                    'notas.estudiante_id',
-                    'actividades.materia_id',
-                    'actividades.competencia_id',
-                    'notas.valor'
-                )
-                ->join('actividades', 'notas.actividad_id', '=', 'actividades.id')
-                ->whereIn('notas.estudiante_id', $estudianteIds)
-                ->whereIn('actividades.materia_id', array_keys($materiaIds))
-                ->whereIn('actividades.competencia_id', array_keys($competenciaIds))
-                ->whereNull('notas.observacion')
-                ->whereExists(function ($query) {
-                    $query->select(DB::raw(1))
-                        ->from('materia_has_competencia')
-                        ->whereColumn('materia_has_competencia.competencia_id', 'actividades.competencia_id');
-                })
-                ->orderBy('notas.id')
-                ->get();
+                foreach (array_chunk($estudiantesDelChunk, self::BATCH_STUDENT_CHUNK_SIZE, true) as $chunkEstudiantes) {
+                    $chunkEstudianteIds = array_keys($chunkEstudiantes);
+                    $targetKeys = [];
+                    foreach ($chunkEstudiantes as $keysEstudiante) {
+                        foreach ($keysEstudiante as $key => $_) {
+                            $targetKeys[$key] = true;
+                        }
+                    }
 
-            $valoresPorKey = [];
-            foreach ($rows as $row) {
-                $key = ((int) $row->estudiante_id).':'.((int) $row->materia_id).':'.((int) $row->competencia_id);
-                if (! isset($targetKeys[$key])) {
-                    continue;
+                    $rows = DB::table('notas')
+                        ->select(
+                            'notas.estudiante_id',
+                            'actividades.materia_id',
+                            'actividades.competencia_id',
+                            'notas.valor'
+                        )
+                        ->join('actividades', 'notas.actividad_id', '=', 'actividades.id')
+                        ->where('actividades.materia_id', $materiaId)
+                        ->whereIn('actividades.competencia_id', $chunkCompetenciaIds)
+                        ->whereIn('notas.estudiante_id', $chunkEstudianteIds)
+                        ->whereNull('notas.observacion')
+                        ->whereExists(function ($query) {
+                            $query->select(DB::raw(1))
+                                ->from('materia_has_competencia')
+                                ->whereColumn('materia_has_competencia.competencia_id', 'actividades.competencia_id');
+                        })
+                        ->get();
+
+                    $valoresPorKey = [];
+                    foreach ($rows as $row) {
+                        $key = ((int) $row->estudiante_id).':'.((int) $row->materia_id).':'.((int) $row->competencia_id);
+                        if (! isset($targetKeys[$key])) {
+                            continue;
+                        }
+                        $valoresPorKey[$key][] = $row->valor;
+                    }
+
+                    foreach ($valoresPorKey as $key => $valores) {
+                        $resultados[$key] = $this->promedioNotas($valores);
+                    }
                 }
-                $valoresPorKey[$key][] = $row->valor;
-            }
-
-            foreach ($valoresPorKey as $key => $valores) {
-                $resultados[$key] = $this->promedioNotas($valores);
             }
         }
 
@@ -191,60 +197,52 @@ class CalcularNotasService
         }
 
         $resultados = [];
-        $porEstudiante = [];
+        $porMateriaPeriodo = [];
 
         foreach ($combinaciones as $combo) {
             $estudianteId = (int) $combo['estudiante'];
             $materiaId = (int) $combo['materia'];
             $periodoId = (int) $combo['periodo'];
             $key = "{$estudianteId}:{$materiaId}:{$periodoId}";
+            $grupoKey = "{$materiaId}:{$periodoId}";
 
             $resultados[$key] = 0;
-            $porEstudiante[$estudianteId][$key] = [
-                'materia' => $materiaId,
-                'periodo' => $periodoId,
-            ];
+            if (! isset($porMateriaPeriodo[$grupoKey])) {
+                $porMateriaPeriodo[$grupoKey] = [
+                    'materia' => $materiaId,
+                    'periodo' => $periodoId,
+                    'estudiantes' => [],
+                ];
+            }
+            $porMateriaPeriodo[$grupoKey]['estudiantes'][$estudianteId] = $key;
         }
 
-        foreach (array_chunk($porEstudiante, 200, true) as $chunkEstudiantes) {
-            $estudianteIds = array_keys($chunkEstudiantes);
-            $materiaIds = [];
-            $periodoIds = [];
-            $targetKeys = [];
+        foreach ($porMateriaPeriodo as $grupo) {
+            foreach (array_chunk($grupo['estudiantes'], self::BATCH_STUDENT_CHUNK_SIZE, true) as $chunkEstudiantes) {
+                $chunkEstudianteIds = array_keys($chunkEstudiantes);
 
-            foreach ($chunkEstudiantes as $combosEstudiante) {
-                foreach ($combosEstudiante as $key => $meta) {
-                    $targetKeys[$key] = true;
-                    $materiaIds[$meta['materia']] = true;
-                    $periodoIds[$meta['periodo']] = true;
+                $rows = DB::table('notas_finales_competencias')
+                    ->select(
+                        'notas_finales_competencias.estudiante_id',
+                        'notas_finales_competencias.materia_id',
+                        'competencias.periodo_id',
+                        'notas_finales_competencias.nota_final'
+                    )
+                    ->join('competencias', 'notas_finales_competencias.competencia_id', '=', 'competencias.id')
+                    ->where('notas_finales_competencias.materia_id', $grupo['materia'])
+                    ->where('competencias.periodo_id', $grupo['periodo'])
+                    ->whereIn('notas_finales_competencias.estudiante_id', $chunkEstudianteIds)
+                    ->get();
+
+                $valoresPorKey = [];
+                foreach ($rows as $row) {
+                    $key = ((int) $row->estudiante_id).':'.((int) $row->materia_id).':'.((int) $row->periodo_id);
+                    $valoresPorKey[$key][] = $row->nota_final;
                 }
-            }
 
-            $rows = DB::table('notas_finales_competencias')
-                ->select(
-                    'notas_finales_competencias.estudiante_id',
-                    'notas_finales_competencias.materia_id',
-                    'competencias.periodo_id',
-                    'notas_finales_competencias.nota_final'
-                )
-                ->join('competencias', 'notas_finales_competencias.competencia_id', '=', 'competencias.id')
-                ->whereIn('notas_finales_competencias.estudiante_id', $estudianteIds)
-                ->whereIn('notas_finales_competencias.materia_id', array_keys($materiaIds))
-                ->whereIn('competencias.periodo_id', array_keys($periodoIds))
-                ->orderBy('notas_finales_competencias.id')
-                ->get();
-
-            $valoresPorKey = [];
-            foreach ($rows as $row) {
-                $key = ((int) $row->estudiante_id).':'.((int) $row->materia_id).':'.((int) $row->periodo_id);
-                if (! isset($targetKeys[$key])) {
-                    continue;
+                foreach ($valoresPorKey as $key => $valores) {
+                    $resultados[$key] = array_sum($valores);
                 }
-                $valoresPorKey[$key][] = $row->nota_final;
-            }
-
-            foreach ($valoresPorKey as $key => $valores) {
-                $resultados[$key] = array_sum($valores);
             }
         }
 
