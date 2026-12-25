@@ -7,158 +7,24 @@ use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Tests\TestCase;
 
+/**
+ * Tests de caracterización para NotaFinalService sobre la BD configurada en .env.
+ *
+ * Requiere motor relacional MySQL/InnoDB con claves foráneas activas,
+ * almacenamiento DECIMAL(8,2) en notas_finales_competencias.nota_final y soporte
+ * de savepoints dentro de DatabaseTransactions (no apto para SQLite en memoria).
+ */
 class NotaFinalServiceTest extends TestCase
 {
     use DatabaseTransactions;
-
-    private static int $sequence = 0;
-
-    private function nextSequence(): int
-    {
-        self::$sequence++;
-
-        return self::$sequence;
-    }
-
-    private function createUsuario(string $prefix = 'usr'): int
-    {
-        $seq = $this->nextSequence();
-        $nuip = 990000000000 + ($seq * 1000) + random_int(1, 999);
-
-        return DB::table('usuarios')->insertGetId([
-            'nombre' => "Test {$prefix} {$seq}",
-            'apellido' => 'NotaFinal',
-            'nuip' => $nuip,
-            'correo' => "{$prefix}_{$seq}_{$nuip}@test.local",
-            'password_hash' => Hash::make('secret'),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createPeriodo(): int
-    {
-        $seq = $this->nextSequence();
-
-        return DB::table('periodos')->insertGetId([
-            'periodo' => 'TEST_NF_P_' . $seq . '_' . uniqid('', true),
-            'fecha_inicio' => '2026-01-15',
-            'fecha_fin' => '2026-03-30',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createTipoNota(): int
-    {
-        $seq = $this->nextSequence();
-
-        return DB::table('tipos_notas')->insertGetId([
-            'tipo' => "TEST_NF_TIPO_{$seq}",
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createMateria(int $profesorId): int
-    {
-        $seq = $this->nextSequence();
-
-        $baseMateriaId = DB::table('base_materia')->insertGetId([
-            'nombre_materia' => "TEST_NF_BASE_{$seq}",
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $gradoId = DB::table('grados')->insertGetId([
-            'grado' => "TEST_NF_GRADO_{$seq}",
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $grupoId = DB::table('grupos')->insertGetId([
-            'grupo' => "TEST_NF_GRUPO_{$seq}",
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        return DB::table('materias')->insertGetId([
-            'materia_id' => $baseMateriaId,
-            'grado_id' => $gradoId,
-            'grupo_id' => $grupoId,
-            'intensidad_horaria' => 4,
-            'profesor_id' => $profesorId,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createCompetencia(int $profesorId, int $periodoId, float $porcentaje): int
-    {
-        $seq = $this->nextSequence();
-
-        return DB::table('competencias')->insertGetId([
-            'nombre' => "TEST_NF_COMP_{$seq}",
-            'descripcion' => "Descripcion competencia {$seq}",
-            'porcentaje' => $porcentaje,
-            'profesor_id' => $profesorId,
-            'periodo_id' => $periodoId,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function attachCompetenciaToMateria(int $materiaId, int $competenciaId): void
-    {
-        DB::table('materia_has_competencia')->insert([
-            'materia_id' => $materiaId,
-            'competencia_id' => $competenciaId,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createActividad(
-        int $tipoNotaId,
-        int $materiaId,
-        int $competenciaId,
-        int $periodoId,
-        ?float $porcentaje = null
-    ): int {
-        $seq = $this->nextSequence();
-
-        return DB::table('actividades')->insertGetId([
-            'nombre' => "TEST_NF_ACT_{$seq}",
-            'descripcion' => "Descripcion actividad {$seq}",
-            'tipo_nota' => $tipoNotaId,
-            'materia_id' => $materiaId,
-            'competencia_id' => $competenciaId,
-            'periodo_id' => $periodoId,
-            'porcentaje' => $porcentaje,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createNota(int $estudianteId, int $actividadId, float $valor, ?string $observacion = null): int
-    {
-        return DB::table('notas')->insertGetId([
-            'estudiante_id' => $estudianteId,
-            'actividad_id' => $actividadId,
-            'valor' => $valor,
-            'observacion' => $observacion,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
+    use NotasFixturesTrait;
 
     public function test_constructor_carga_datos_desde_actividad_y_sobrescribe_porcentaje_y_periodo_con_competencia(): void
     {
-        $profesorId = $this->createUsuario('prof');
-        $estudianteId = $this->createUsuario('est');
+        $profesorId = $this->createUsuario('prof', 'NotaFinal');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
         $periodoCompetencia = $this->createPeriodo();
         $periodoActividad = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
@@ -182,7 +48,7 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_get_data_from_actividad_retorna_json_404_y_deja_propiedades_nulas_si_actividad_no_existe(): void
     {
-        $estudianteId = $this->createUsuario('est');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
         $actividadInexistenteId = (int) DB::table('actividades')->max('id') + 999999;
 
         $service = new NotaFinalService(4.0, $actividadInexistenteId, $estudianteId);
@@ -201,8 +67,8 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_update_nota_final_competencia_calcula_aporte_ponderado_sin_persistir_en_bd(): void
     {
-        $profesorId = $this->createUsuario('prof');
-        $estudianteId = $this->createUsuario('est');
+        $profesorId = $this->createUsuario('prof', 'NotaFinal');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
         $periodoId = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
         $materiaId = $this->createMateria($profesorId);
@@ -239,9 +105,9 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_calcular_nota_final_materia_suma_notas_finales_de_competencias_del_periodo(): void
     {
-        $profesorId = $this->createUsuario('prof');
-        $estudianteId = $this->createUsuario('est');
-        $otroEstudianteId = $this->createUsuario('est2');
+        $profesorId = $this->createUsuario('prof', 'NotaFinal');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
+        $otroEstudianteId = $this->createUsuario('est2', 'NotaFinal');
         $periodo1 = $this->createPeriodo();
         $periodo2 = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
@@ -306,8 +172,8 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_get_nota_actual_data_requiere_ambos_registros_en_bd_o_retorna_ceros(): void
     {
-        $profesorId = $this->createUsuario('prof');
-        $estudianteId = $this->createUsuario('est');
+        $profesorId = $this->createUsuario('prof', 'NotaFinal');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
         $periodoId = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
         $materiaId = $this->createMateria($profesorId);
@@ -364,8 +230,8 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_update_nota_final_inserta_actualiza_sin_duplicar_y_acumula_competencias_del_periodo(): void
     {
-        $profesorId = $this->createUsuario('prof');
-        $estudianteId = $this->createUsuario('est');
+        $profesorId = $this->createUsuario('prof', 'NotaFinal');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
         $periodoId = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
         $materiaId = $this->createMateria($profesorId);
@@ -446,8 +312,8 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_update_nota_final_propaga_redondeo_decimal_8_2_hacia_notas_finales_materias(): void
     {
-        $profesorId = $this->createUsuario('prof');
-        $estudianteId = $this->createUsuario('est');
+        $profesorId = $this->createUsuario('prof', 'NotaFinal');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
         $periodoId = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
         $materiaId = $this->createMateria($profesorId);
@@ -482,8 +348,8 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_update_nota_final_recalcula_competencia_a_cero_si_sus_notas_tienen_observacion(): void
     {
-        $profesorId = $this->createUsuario('prof');
-        $estudianteId = $this->createUsuario('est');
+        $profesorId = $this->createUsuario('prof', 'NotaFinal');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
         $periodoId = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
         $materiaId = $this->createMateria($profesorId);
@@ -504,6 +370,23 @@ class NotaFinalServiceTest extends TestCase
         $serviceC1->updateNotaFinal();
         $serviceC2->updateNotaFinal();
 
+        // Precondición: confirmar estado persistido inicial antes de marcar la observación
+        $this->assertEquals('2.00', DB::table('notas_finales_competencias')
+            ->where('estudiante_id', $estudianteId)
+            ->where('materia_id', $materiaId)
+            ->where('competencia_id', $comp1)
+            ->value('nota_final'));
+        $this->assertEquals('2.40', DB::table('notas_finales_competencias')
+            ->where('estudiante_id', $estudianteId)
+            ->where('materia_id', $materiaId)
+            ->where('competencia_id', $comp2)
+            ->value('nota_final'));
+        $this->assertEqualsWithDelta(4.4, (float) DB::table('notas_finales_materias')
+            ->where('estudiante_id', $estudianteId)
+            ->where('materia_id', $materiaId)
+            ->where('periodo_id', $periodoId)
+            ->value('nota_final'), 0.0001);
+
         // Ahora marcamos la nota de C1 con observación -> C1 pasa a 0.00 y materia a 2.40
         DB::table('notas')->where('id', $nota1Id)->update(['observacion' => 'Incapacidad']);
         $serviceC1->updateNotaFinal();
@@ -522,9 +405,9 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_update_nota_final_no_modifica_registros_de_otros_periodos_materias_ni_estudiantes(): void
     {
-        $profesorId = $this->createUsuario('prof');
-        $estudianteA = $this->createUsuario('estA');
-        $estudianteB = $this->createUsuario('estB');
+        $profesorId = $this->createUsuario('prof', 'NotaFinal');
+        $estudianteA = $this->createUsuario('estA', 'NotaFinal');
+        $estudianteB = $this->createUsuario('estB', 'NotaFinal');
         $periodo1 = $this->createPeriodo();
         $periodo2 = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
@@ -623,8 +506,8 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_update_nota_final_revierte_transaccion_si_falla_insercion_en_notas_finales_materias(): void
     {
-        $profesorId = $this->createUsuario('prof');
-        $estudianteId = $this->createUsuario('est');
+        $profesorId = $this->createUsuario('prof', 'NotaFinal');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
         $periodoId = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
         $materiaId = $this->createMateria($profesorId);
@@ -642,7 +525,10 @@ class NotaFinalServiceTest extends TestCase
             $service->updateNotaFinal();
             $this->fail('Se esperaba una QueryException al insertar con periodo_id inexistente.');
         } catch (QueryException $e) {
-            $this->assertNotEmpty($e->getMessage());
+            // Confirmamos que el fallo ocurrió en la segunda escritura (notas_finales_materias.periodo_id)
+            // después de ejecutarse el updateOrInsert en notas_finales_competencias.
+            $this->assertStringContainsString('notas_finales_materias', $e->getMessage());
+            $this->assertStringContainsString('periodo_id', $e->getMessage());
         }
 
         // El rollback interno debe haber revertido también la primera escritura en notas_finales_competencias
@@ -659,7 +545,7 @@ class NotaFinalServiceTest extends TestCase
 
     public function test_update_nota_final_lanza_excepcion_y_no_persiste_si_actividad_no_existe(): void
     {
-        $estudianteId = $this->createUsuario('est');
+        $estudianteId = $this->createUsuario('est', 'NotaFinal');
         $actividadInexistenteId = (int) DB::table('actividades')->max('id') + 999999;
 
         $service = new NotaFinalService(4.0, $actividadInexistenteId, $estudianteId);
@@ -668,7 +554,7 @@ class NotaFinalServiceTest extends TestCase
             $service->updateNotaFinal();
             $this->fail('Se esperaba una QueryException cuando materiaId/competenciaId son nulos.');
         } catch (QueryException $e) {
-            $this->assertNotEmpty($e->getMessage());
+            $this->assertStringContainsString('notas_finales_competencias', $e->getMessage());
         }
 
         $this->assertDatabaseMissing('notas_finales_competencias', [

@@ -6,14 +6,19 @@ use App\Services\CalcularNotasService;
 use DivisionByZeroError;
 use Illuminate\Foundation\Testing\DatabaseTransactions;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Hash;
 use Tests\TestCase;
 
+/**
+ * Tests de caracterización para CalcularNotasService sobre la BD configurada en .env.
+ *
+ * Requiere motor relacional con soporte transaccional y claves foráneas activas
+ * (MySQL/InnoDB), ejecutándose dentro de DatabaseTransactions para revertir
+ * todos los registros de prueba al finalizar cada test.
+ */
 class CalcularNotasServiceTest extends TestCase
 {
     use DatabaseTransactions;
-
-    private static int $sequence = 0;
+    use NotasFixturesTrait;
 
     private CalcularNotasService $service;
 
@@ -21,146 +26,6 @@ class CalcularNotasServiceTest extends TestCase
     {
         parent::setUp();
         $this->service = new CalcularNotasService();
-    }
-
-    private function nextSequence(): int
-    {
-        self::$sequence++;
-
-        return self::$sequence;
-    }
-
-    private function createUsuario(string $prefix = 'usr'): int
-    {
-        $seq = $this->nextSequence();
-        $nuip = 980000000000 + ($seq * 1000) + random_int(1, 999);
-
-        return DB::table('usuarios')->insertGetId([
-            'nombre' => "Test {$prefix} {$seq}",
-            'apellido' => 'Caracterizacion',
-            'nuip' => $nuip,
-            'correo' => "{$prefix}_{$seq}_{$nuip}@test.local",
-            'password_hash' => Hash::make('secret'),
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createPeriodo(?string $label = null): int
-    {
-        $seq = $this->nextSequence();
-        $periodo = $label ?? ('TEST_P_' . $seq . '_' . uniqid('', true));
-
-        return DB::table('periodos')->insertGetId([
-            'periodo' => $periodo,
-            'fecha_inicio' => '2026-01-15',
-            'fecha_fin' => '2026-03-30',
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createTipoNota(): int
-    {
-        $seq = $this->nextSequence();
-
-        return DB::table('tipos_notas')->insertGetId([
-            'tipo' => "TEST_TIPO_{$seq}",
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createMateria(int $profesorId): int
-    {
-        $seq = $this->nextSequence();
-
-        $baseMateriaId = DB::table('base_materia')->insertGetId([
-            'nombre_materia' => "TEST_BASE_MATERIA_{$seq}",
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $gradoId = DB::table('grados')->insertGetId([
-            'grado' => "TEST_GRADO_{$seq}",
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        $grupoId = DB::table('grupos')->insertGetId([
-            'grupo' => "TEST_GRUPO_{$seq}",
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-
-        return DB::table('materias')->insertGetId([
-            'materia_id' => $baseMateriaId,
-            'grado_id' => $gradoId,
-            'grupo_id' => $grupoId,
-            'intensidad_horaria' => 4,
-            'profesor_id' => $profesorId,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createCompetencia(int $profesorId, int $periodoId, float $porcentaje): int
-    {
-        $seq = $this->nextSequence();
-
-        return DB::table('competencias')->insertGetId([
-            'nombre' => "TEST_COMP_{$seq}",
-            'descripcion' => "Descripcion competencia {$seq}",
-            'porcentaje' => $porcentaje,
-            'profesor_id' => $profesorId,
-            'periodo_id' => $periodoId,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function attachCompetenciaToMateria(int $materiaId, int $competenciaId): void
-    {
-        DB::table('materia_has_competencia')->insert([
-            'materia_id' => $materiaId,
-            'competencia_id' => $competenciaId,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createActividad(
-        int $tipoNotaId,
-        int $materiaId,
-        int $competenciaId,
-        int $periodoId,
-        ?float $porcentaje = null
-    ): int {
-        $seq = $this->nextSequence();
-
-        return DB::table('actividades')->insertGetId([
-            'nombre' => "TEST_ACT_{$seq}",
-            'descripcion' => "Descripcion actividad {$seq}",
-            'tipo_nota' => $tipoNotaId,
-            'materia_id' => $materiaId,
-            'competencia_id' => $competenciaId,
-            'periodo_id' => $periodoId,
-            'porcentaje' => $porcentaje,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
-    }
-
-    private function createNota(int $estudianteId, int $actividadId, float $valor, ?string $observacion = null): int
-    {
-        return DB::table('notas')->insertGetId([
-            'estudiante_id' => $estudianteId,
-            'actividad_id' => $actividadId,
-            'valor' => $valor,
-            'observacion' => $observacion,
-            'created_at' => now(),
-            'updated_at' => now(),
-        ]);
     }
 
     public function test_promedio_notas_calcula_media_aritmetica_y_redondea_a_dos_decimales(): void
@@ -216,21 +81,28 @@ class CalcularNotasServiceTest extends TestCase
         $this->createNota($estudianteA, $actividad2, 3.8, 'Excusa medica');
         $this->createNota($estudianteA, $actividad3, 0.0, null);
 
-        $this->assertEquals(4.25, $this->service->notasActividad([
+        $valorAct1 = $this->service->notasActividad([
             'actividad' => $actividad1,
             'estudiante' => $estudianteA,
-        ]));
+        ]);
+        $this->assertIsNumeric($valorAct1);
+        $this->assertEqualsWithDelta(4.25, (float) $valorAct1, 0.0001);
 
         // Caracterización: notasActividad no filtra por observacion
-        $this->assertEquals(3.8, $this->service->notasActividad([
+        $valorAct2 = $this->service->notasActividad([
             'actividad' => $actividad2,
             'estudiante' => $estudianteA,
-        ]));
+        ]);
+        $this->assertIsNumeric($valorAct2);
+        $this->assertEqualsWithDelta(3.8, (float) $valorAct2, 0.0001);
 
-        $this->assertEquals(0, $this->service->notasActividad([
+        // Caracterización: valor numérico 0.0 (distinto de null/false)
+        $valorCero = $this->service->notasActividad([
             'actividad' => $actividad3,
             'estudiante' => $estudianteA,
-        ]));
+        ]);
+        $this->assertIsNumeric($valorCero);
+        $this->assertEqualsWithDelta(0.0, (float) $valorCero, 0.0001);
     }
 
     public function test_calcular_notas_competencia_promedia_notas_sin_observacion_e_ignora_porcentaje_de_actividades(): void
@@ -267,6 +139,53 @@ class CalcularNotasServiceTest extends TestCase
 
         // (3.0 + 4.0 + 4.0) / 3 = 3.6666... -> 3.67 (sin ponderar por porcentaje de actividad)
         $this->assertSame(3.67, $resultado);
+    }
+
+    public function test_calcular_notas_competencia_excluye_actividades_sin_nota_e_incluye_notas_con_valor_cero(): void
+    {
+        $profesorId = $this->createUsuario('prof');
+        $estudianteId = $this->createUsuario('est');
+        $otroEstudianteId = $this->createUsuario('est2');
+        $periodoId = $this->createPeriodo();
+        $tipoNotaId = $this->createTipoNota();
+        $materiaId = $this->createMateria($profesorId);
+
+        // Competencia 1: notas [0.0, 5.0] + una actividad sin nota para el estudiante
+        $comp1 = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $comp1);
+
+        $actConCero = $this->createActividad($tipoNotaId, $materiaId, $comp1, $periodoId);
+        $actConCinco = $this->createActividad($tipoNotaId, $materiaId, $comp1, $periodoId);
+        $actSinNotaParaEstudiante = $this->createActividad($tipoNotaId, $materiaId, $comp1, $periodoId);
+
+        $this->createNota($estudianteId, $actConCero, 0.0, null);
+        $this->createNota($estudianteId, $actConCinco, 5.0, null);
+        // Otro estudiante sí tiene nota en la tercera actividad, pero el estudiante evaluado no
+        $this->createNota($otroEstudianteId, $actSinNotaParaEstudiante, 4.0, null);
+
+        // Caracterización:
+        // - La actividad sin fila en notas queda fuera del denominador (INNER JOIN notas)
+        // - La nota con valor 0.0 y observacion = null SÍ entra al denominador: (0.0 + 5.0) / 2 = 2.5
+        $this->assertSame(2.5, $this->service->calcularNotasCompetencia([
+            'estudiante' => $estudianteId,
+            'competencia' => $comp1,
+            'materia' => $materiaId,
+        ]));
+
+        // Competencia 2: únicamente una nota con valor 0.0 (más otra actividad sin nota)
+        $compSoloCero = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $compSoloCero);
+
+        $actSoloCero = $this->createActividad($tipoNotaId, $materiaId, $compSoloCero, $periodoId);
+        $this->createActividad($tipoNotaId, $materiaId, $compSoloCero, $periodoId); // sin nota
+        $this->createNota($estudianteId, $actSoloCero, 0.0, null);
+
+        // Caracterización: promedioNotas([0.0]) retorna float 0.0 (distinto del int 0 cuando no hay filas)
+        $this->assertSame(0.0, $this->service->calcularNotasCompetencia([
+            'estudiante' => $estudianteId,
+            'competencia' => $compSoloCero,
+            'materia' => $materiaId,
+        ]));
     }
 
     public function test_calcular_notas_competencia_excluye_notas_con_observacion_no_nula(): void
@@ -397,10 +316,12 @@ class CalcularNotasServiceTest extends TestCase
     {
         $profesorId = $this->createUsuario('prof');
         $estudianteId = $this->createUsuario('est');
+        $otroEstudianteId = $this->createUsuario('est2');
         $periodo1 = $this->createPeriodo();
         $periodo2 = $this->createPeriodo();
         $tipoNotaId = $this->createTipoNota();
         $materiaId = $this->createMateria($profesorId);
+        $otraMateriaId = $this->createMateria($profesorId);
 
         $comp1 = $this->createCompetencia($profesorId, $periodo1, 40);
         $comp2 = $this->createCompetencia($profesorId, $periodo1, 60);
@@ -413,8 +334,15 @@ class CalcularNotasServiceTest extends TestCase
         $this->createNota($estudianteId, $act1, 5.0, null); // aporte: 5.0 * 0.4 = 2.0
         $this->createNota($estudianteId, $act2, 4.0, null); // aporte: 4.0 * 0.6 = 2.4
 
-        // Caracterización: calcularNotasMateria aplica promedioNotas() sobre los aportes ponderados
-        // en lugar de sumarlos: (2.0 + 2.4) / 2 = 2.2
+        // Distractores: otro estudiante en la misma materia y otra materia del mismo estudiante
+        $this->createNota($otroEstudianteId, $act1, 1.0, null);
+        $compOtraMateria = $this->createCompetencia($profesorId, $periodo1, 100);
+        $this->attachCompetenciaToMateria($otraMateriaId, $compOtraMateria);
+        $actOtraMateria = $this->createActividad($tipoNotaId, $otraMateriaId, $compOtraMateria, $periodo1);
+        $this->createNota($estudianteId, $actOtraMateria, 1.0, null);
+
+        // Caracterización: calcularNotasMateria filtra por materias.id y estudiante,
+        // aplicando promedioNotas() sobre los aportes ponderados en lugar de sumarlos: (2.0 + 2.4) / 2 = 2.2
         $this->assertSame(2.2, $this->service->calcularNotasMateria([
             'materia' => $materiaId,
             'estudiante' => $estudianteId,
