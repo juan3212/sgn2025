@@ -2,11 +2,12 @@
 
 namespace App\Console\Commands;
 
-use App\Http\Middleware\SetDatabaseConnection;
+use App\Services\SchoolDatabaseManager;
 use Illuminate\Console\Command;
-use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Schema;
+use Throwable;
 
 class CrearNuevoCiclo extends Command
 {
@@ -24,6 +25,12 @@ class CrearNuevoCiclo extends Command
      */
     protected $description = 'Clona la base de datos actual, crea la del nuevo año y limpia las tablas transaccionales';
 
+    public function __construct(
+        private ?SchoolDatabaseManager $databaseManager = null
+    ) {
+        parent::__construct();
+    }
+
     /**
      * Execute the console command.
      */
@@ -37,9 +44,10 @@ class CrearNuevoCiclo extends Command
             return self::FAILURE;
         }
 
-        $connectionName = 'mysql';
+        $databaseManager = $this->databaseManager ?? app(SchoolDatabaseManager::class);
+        $connectionName = $databaseManager->resolveConnectionName();
         $dbOrigen = DB::connection($connectionName)->getDatabaseName()
-            ?: (string) Config::get("database.connections.{$connectionName}.database", '');
+            ?: $databaseManager->resolveConnectionParameters($connectionName)['database'];
 
         if ($dbOrigen === '') {
             $this->error('No se pudo determinar la base de datos de origen desde la configuración.');
@@ -66,39 +74,14 @@ class CrearNuevoCiclo extends Command
         $this->info("Creando base de datos $dbDestino...");
         DB::connection($connectionName)->statement("CREATE DATABASE `{$dbDestino}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
 
-        // 3. Clonar Estructura y Datos usando config() (compatible con config:cache, CLI y colas)
-        // Nota: Esto requiere que 'mysqldump' y 'mysql' estén en las variables de entorno de tu servidor/PC
-        $usuario = (string) Config::get("database.connections.{$connectionName}.username", '');
-        $password = (string) Config::get("database.connections.{$connectionName}.password", '');
-        $hostConfig = Config::get("database.connections.{$connectionName}.host", '127.0.0.1');
-        $host = is_array($hostConfig) ? (string) ($hostConfig[0] ?? '127.0.0.1') : (string) $hostConfig;
-        $port = (string) Config::get("database.connections.{$connectionName}.port", '3306');
-
-        $hostArg = escapeshellarg($host);
-        $userArg = escapeshellarg($usuario);
-        $portArg = $port !== '' ? ' -P '.escapeshellarg($port) : '';
-        $passwordArg = $password !== '' ? ' '.escapeshellarg('--password='.$password) : '';
-        $dbOrigenArg = escapeshellarg($dbOrigen);
-        $dbDestinoArg = escapeshellarg($dbDestino);
-
-        // Comando para clonar (Exportar | Importar en una sola línea)
-        // Usamos --routines para copiar procedimientos almacenados si tienes
-        $cmd = "mysqldump -h {$hostArg}{$portArg} -u {$userArg}{$passwordArg} --routines {$dbOrigenArg} | mysql -h {$hostArg}{$portArg} -u {$userArg}{$passwordArg} {$dbDestinoArg}";
-
+        // 3. Clonar Estructura y Datos con Process (sin pipe de shell ni contraseña en argv)
         $this->info('Clonando tablas y datos (esto puede tardar unos segundos)...');
-        // Ejecutar comando en terminal del sistema
-        exec($cmd, $output, $returnVar);
 
-        if ($returnVar !== 0) {
-            $this->error('Error al clonar la base de datos. Verifica que mysqldump esté instalado.');
-            // Opcional: Borrar la DB vacía creada
+        if (! $this->cloneDatabase($databaseManager, $connectionName, $dbOrigen, $dbDestino)) {
             DB::connection($connectionName)->statement("DROP DATABASE `{$dbDestino}`");
 
             return self::FAILURE;
         }
-
-        // Invalidar caché de existencia de esquema para el nuevo ciclo (en la BD de origen / store actual)
-        SetDatabaseConnection::forgetSchemaCache($dbDestino, $connectionName);
 
         // 4. Conectarse a la NUEVA base de datos para limpiar
         $this->info("Limpiando datos antiguos en $dbDestino...");
@@ -107,9 +90,9 @@ class CrearNuevoCiclo extends Command
         $foreignKeyChecksDisabled = false;
 
         try {
-            // Cambiar conexión en caliente solo si cambia la BD
-            $this->switchDatabase($connectionName, $dbDestino);
+            // Marcar antes de mutar configuración para garantizar restauración en finally si falla la reconexión
             $switchedToDestino = true;
+            $databaseManager->switchDatabase($connectionName, $dbDestino);
 
             // 5. Ejecutar Limpieza (Truncate)
             // Desactivar FK checks
@@ -146,15 +129,22 @@ class CrearNuevoCiclo extends Command
             $resultados = $this->promoverEstudiantes($connectionName);
         } finally {
             if ($foreignKeyChecksDisabled) {
-                // Reactivar FK checks
-                DB::connection($connectionName)->statement('SET FOREIGN_KEY_CHECKS=1;');
+                try {
+                    // Reactivar FK checks
+                    DB::connection($connectionName)->statement('SET FOREIGN_KEY_CHECKS=1;');
+                } catch (Throwable) {
+                    // No impedir la restauración de la conexión original si la sesión actual falló
+                }
             }
 
             if ($switchedToDestino) {
                 // Restaurar la conexión original (crítico para colas, CLI encadenado y Artisan::call desde HTTP)
-                $this->switchDatabase($connectionName, $dbOrigen);
+                $databaseManager->switchDatabase($connectionName, $dbOrigen);
             }
         }
+
+        // Invalidar caché solo cuando el nuevo ciclo quedó limpio, promovido y la conexión restaurada
+        $databaseManager->forgetSchemaCache($dbDestino, $connectionName);
 
         $this->info('=== PROCESO COMPLETADO ===');
         $this->info('Resumen de Promoción:');
@@ -165,21 +155,87 @@ class CrearNuevoCiclo extends Command
         return self::SUCCESS;
     }
 
-    private function switchDatabase(string $connectionName, string $targetDatabase): void
-    {
-        $configuredDatabase = Config::get("database.connections.{$connectionName}.database");
-        $activeConnections = DB::getConnections();
-        $activeDatabase = isset($activeConnections[$connectionName])
-            ? $activeConnections[$connectionName]->getDatabaseName()
-            : null;
+    private function cloneDatabase(
+        SchoolDatabaseManager $databaseManager,
+        string $connectionName,
+        string $dbOrigen,
+        string $dbDestino
+    ): bool {
+        $params = $databaseManager->resolveConnectionParameters($connectionName);
 
-        if ($configuredDatabase === $targetDatabase && ($activeDatabase === null || $activeDatabase === $targetDatabase)) {
-            return;
+        $connectionArgs = ['-h', $params['host']];
+        if ($params['port'] !== '') {
+            $connectionArgs[] = '-P';
+            $connectionArgs[] = $params['port'];
+        }
+        if ($params['unix_socket'] !== '') {
+            $connectionArgs[] = '-S';
+            $connectionArgs[] = $params['unix_socket'];
+        }
+        if ($params['username'] !== '') {
+            $connectionArgs[] = '-u';
+            $connectionArgs[] = $params['username'];
         }
 
-        Config::set("database.connections.{$connectionName}.database", $targetDatabase);
-        DB::purge($connectionName);
-        DB::reconnect($connectionName);
+        $env = $params['password'] !== '' ? ['MYSQL_PWD' => $params['password']] : [];
+
+        $dumpFile = tempnam(sys_get_temp_dir(), 'sgn_ciclo_');
+        if ($dumpFile === false) {
+            $this->error('No se pudo crear el archivo temporal para clonar la base de datos.');
+
+            return false;
+        }
+
+        $stream = null;
+
+        try {
+            $dumpCommand = array_merge(
+                ['mysqldump'],
+                $connectionArgs,
+                ['--routines', '--result-file='.$dumpFile, $dbOrigen]
+            );
+
+            $dumpResult = Process::forever()->env($env)->run($dumpCommand);
+
+            if ($dumpResult->failed()) {
+                $this->error('Error al exportar la base de datos origen con mysqldump. Verifica que mysqldump esté instalado y las credenciales sean correctas.');
+                if (trim($dumpResult->errorOutput()) !== '') {
+                    $this->line(trim($dumpResult->errorOutput()));
+                }
+
+                return false;
+            }
+
+            $stream = fopen($dumpFile, 'rb');
+            if ($stream === false) {
+                $this->error('No se pudo leer el archivo temporal de respaldo.');
+
+                return false;
+            }
+
+            $importCommand = array_merge(['mysql'], $connectionArgs, [$dbDestino]);
+
+            $importResult = Process::forever()->env($env)->input($stream)->run($importCommand);
+
+            if ($importResult->failed()) {
+                $this->error('Error al importar el respaldo en la nueva base de datos con mysql.');
+                if (trim($importResult->errorOutput()) !== '') {
+                    $this->line(trim($importResult->errorOutput()));
+                }
+
+                return false;
+            }
+
+            return true;
+        } finally {
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
+
+            if (is_file($dumpFile)) {
+                @unlink($dumpFile);
+            }
+        }
     }
 
     private function promoverEstudiantes(string $connectionName = 'mysql')

@@ -2,19 +2,21 @@
 
 namespace App\Http\Middleware;
 
+use App\Services\SchoolDatabaseManager;
 use Closure;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Cache;
-use Illuminate\Support\Facades\Config;
-use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Session;
 use Symfony\Component\HttpFoundation\Response;
 
 class SetDatabaseConnection
 {
-    public const SCHEMA_CACHE_PREFIX = 'set_database_connection:schema_exists:';
+    private SchoolDatabaseManager $databaseManager;
 
-    public const SCHEMA_CACHE_TTL_SECONDS = 300;
+    public function __construct(?SchoolDatabaseManager $databaseManager = null)
+    {
+        $this->databaseManager = $databaseManager ?? app(SchoolDatabaseManager::class);
+    }
 
     /**
      * Handle an incoming request.
@@ -23,18 +25,10 @@ class SetDatabaseConnection
      */
     public function handle(Request $request, Closure $next): Response
     {
-        $connectionName = 'mysql';
+        $connectionName = $this->databaseManager->resolveConnectionName();
 
-        // 1. Obtener el año deseado a partir de config() (compatible con config:cache, CLI y colas)
-        $configuredDatabase = Config::get("database.connections.{$connectionName}.database");
-        $defaultDatabase = is_string($configuredDatabase) && $configuredDatabase !== ''
-            ? $configuredDatabase
-            : 'sgn'.((int) date('Y') + 1);
-        $defaultYear = date('Y');
-
-        if (preg_match('/sgn(\d{4})/', $defaultDatabase, $matches)) {
-            $defaultYear = $matches[1];
-        }
+        // 1. Obtener el año base desde configuración inmutable (compatible con config:cache, CLI, colas y multi-request)
+        $defaultYear = $this->databaseManager->resolveDefaultYear($connectionName);
 
         $anio = $request->hasSession()
             ? $request->session()->get('school_year', $defaultYear)
@@ -49,66 +43,27 @@ class SetDatabaseConnection
 
         $nombreBaseDatos = 'sgn'.$anioString;
 
-        // 2. Verificación dinámica cacheada con TTL
-        $dbExists = $this->schemaExists($nombreBaseDatos, $connectionName);
+        // 2. Verificación dinámica cacheada con TTL (solo positivos, en store desacoplado de mysql)
+        $dbExists = $this->databaseManager->schemaExists($nombreBaseDatos, $connectionName);
 
         if ($dbExists) {
-            // 3. Reconectar solo si realmente cambia la base de datos
-            $this->switchConnectionIfNeeded($connectionName, $nombreBaseDatos);
-        } else {
+            // 3. Reconectar solo si realmente cambia la BD (y solo reconectar si ya existía conexión activa)
+            $this->databaseManager->switchDatabase($connectionName, $nombreBaseDatos);
+        } elseif ($anioString !== $defaultYear) {
             // Si intentan entrar a un año que no existe (ej: 2028), forzar regreso al año por defecto
-            if ($anioString !== $defaultYear) {
-                if ($request->hasSession()) {
-                    $request->session()->put('school_year', $defaultYear);
-                } else {
-                    Session::put('school_year', $defaultYear);
-                }
-
-                return redirect()->route('dashboard')->with('error', "El ciclo $anioString no está creado todavía.");
+            if ($request->hasSession()) {
+                $request->session()->put('school_year', $defaultYear);
+            } else {
+                Session::put('school_year', $defaultYear);
             }
+
+            $targetUrl = Auth::check()
+                ? route('dashboard')
+                : ($request->isMethod('GET') ? $request->fullUrl() : route('login'));
+
+            return redirect()->to($targetUrl)->with('error', "El ciclo $anioString no está creado todavía.");
         }
 
         return $next($request);
-    }
-
-    public static function schemaCacheKey(string $databaseName, string $connection = 'mysql'): string
-    {
-        return self::SCHEMA_CACHE_PREFIX."{$connection}:{$databaseName}";
-    }
-
-    public static function forgetSchemaCache(string $databaseName, string $connection = 'mysql'): void
-    {
-        Cache::forget(self::schemaCacheKey($databaseName, $connection));
-    }
-
-    private function schemaExists(string $databaseName, string $connection = 'mysql'): bool
-    {
-        return (bool) Cache::remember(
-            self::schemaCacheKey($databaseName, $connection),
-            self::SCHEMA_CACHE_TTL_SECONDS,
-            static fn (): bool => ! empty(
-                DB::connection($connection)->select(
-                    'SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA WHERE SCHEMA_NAME = ?',
-                    [$databaseName]
-                )
-            )
-        );
-    }
-
-    private function switchConnectionIfNeeded(string $connection, string $targetDatabase): void
-    {
-        $configuredDatabase = Config::get("database.connections.{$connection}.database");
-        $activeConnections = DB::getConnections();
-        $activeDatabase = isset($activeConnections[$connection])
-            ? $activeConnections[$connection]->getDatabaseName()
-            : null;
-
-        if ($configuredDatabase === $targetDatabase && ($activeDatabase === null || $activeDatabase === $targetDatabase)) {
-            return;
-        }
-
-        Config::set("database.connections.{$connection}.database", $targetDatabase);
-        DB::purge($connection);
-        DB::reconnect($connection);
     }
 }
