@@ -122,8 +122,11 @@ class CrearNuevoCicloTest extends TestCase
                 return false;
             }
             $joined = implode(' ', $process->command);
+            $windowsEnvOk = PHP_OS_FAMILY !== 'Windows'
+                || (! empty($process->environment['SystemRoot']) && ! empty($process->environment['WINDIR']));
 
             return ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1'
+                && $windowsEnvOk
                 && ! str_contains($joined, 'p@ss')
                 && ! str_contains($joined, '--password');
         });
@@ -133,8 +136,11 @@ class CrearNuevoCicloTest extends TestCase
                 return false;
             }
             $joined = implode(' ', $process->command);
+            $windowsEnvOk = PHP_OS_FAMILY !== 'Windows'
+                || (! empty($process->environment['SystemRoot']) && ! empty($process->environment['WINDIR']));
 
             return ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1'
+                && $windowsEnvOk
                 && ! str_contains($joined, 'p@ss')
                 && ! str_contains($joined, '--password');
         });

@@ -355,7 +355,7 @@ class CrearNuevoCicloService
             $connectionArgs[] = $params['username'];
         }
 
-        $env = $params['password'] !== '' ? ['MYSQL_PWD' => $params['password']] : [];
+        $env = $this->buildProcessEnvironment($params['password']);
 
         $dumpFile = tempnam(sys_get_temp_dir(), 'sgn_ciclo_');
         if ($dumpFile === false) {
@@ -446,6 +446,36 @@ class CrearNuevoCicloService
                 @unlink($dumpFile);
             }
         }
+    }
+
+    /**
+     * Build child process environment preserving Windows WinSock/runtime variables
+     * that Symfony Process may drop under Apache/HTTP SAPIs (preventing WinSock 10106).
+     *
+     * @return array<string, string>
+     */
+    private function buildProcessEnvironment(string $password): array
+    {
+        $env = [];
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            $systemRoot = getenv('SystemRoot') ?: (getenv('WINDIR') ?: 'C:\\Windows');
+            $env['SystemRoot'] = (string) $systemRoot;
+            $env['WINDIR'] = (string) (getenv('WINDIR') ?: $systemRoot);
+
+            foreach (['PATH', 'PATHEXT', 'COMSPEC', 'TEMP', 'TMP'] as $var) {
+                $value = getenv($var);
+                if (is_string($value) && $value !== '') {
+                    $env[$var] = $value;
+                }
+            }
+        }
+
+        if ($password !== '') {
+            $env['MYSQL_PWD'] = $password;
+        }
+
+        return $env;
     }
 
     private function sanitizeProcessError(string $errorOutput, string $password): string
