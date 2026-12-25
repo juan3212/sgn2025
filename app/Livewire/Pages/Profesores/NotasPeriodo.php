@@ -187,8 +187,6 @@ class NotasPeriodo extends Component
 
     public function render()
     {
-        $this->getData();
-
         return view("livewire.pages.profesores.notas-periodo");
     }
 }
