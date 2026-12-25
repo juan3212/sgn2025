@@ -492,6 +492,49 @@ class CrearNuevoCicloTest extends TestCase
         Process::assertNotRan(fn (PendingProcess $process): bool => is_array($process->command) && ($process->command[0] ?? null) === 'mysql');
     }
 
+    public function test_sync_execution_rejects_concurrent_run_when_cycle_lock_is_held_and_logs_requested_by_on_success(): void
+    {
+        Process::fake(fn () => Process::result(output: '', exitCode: 0));
+
+        $lock = Cache::store('array')->lock(CrearNuevoCicloService::lockKey('2027'), 60);
+        $this->assertTrue($lock->get());
+
+        try {
+            $exitCode = Artisan::call('app:crear-nuevo-ciclo', [
+                'year' => '2027',
+                '--sync' => true,
+                '--requested-by' => 55,
+            ]);
+
+            $this->assertSame(1, $exitCode);
+            $this->assertStringContainsString('Ya existe una creación en curso', Artisan::output());
+            Process::assertNothingRan();
+            $this->assertEmpty($this->fakeDb->statements);
+            // Lock must still be owned by the active holder (not released by rejected attempt)
+            $this->assertFalse(Cache::store('array')->lock(CrearNuevoCicloService::lockKey('2027'), 60)->get());
+        } finally {
+            $lock->release();
+        }
+
+        // Once lock is released, --sync succeeds and logs requested_by
+        $loggedInfo = [];
+        Log::shouldReceive('info')->atLeast()->once()->andReturnUsing(function ($message, $context = []) use (&$loggedInfo): void {
+            $loggedInfo[] = [$message, $context];
+        });
+
+        $exitCodeAfter = Artisan::call('app:crear-nuevo-ciclo', [
+            'year' => '2027',
+            '--sync' => true,
+            '--requested-by' => 55,
+        ]);
+
+        $this->assertSame(0, $exitCodeAfter);
+        $matched = collect($loggedInfo)->contains(fn (array $entry): bool => $entry[0] === 'CrearNuevoCiclo completed'
+            && ($entry[1]['requested_by'] ?? null) === 55
+            && ($entry[1]['destino'] ?? null) === 'sgn2027');
+        $this->assertTrue($matched);
+    }
+
     private function runJobThroughMiddleware(object $job, callable $handler): void
     {
         (new Pipeline($this->app))

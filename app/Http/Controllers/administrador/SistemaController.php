@@ -24,6 +24,8 @@ class SistemaController extends Controller
 
         $anio = (string) $request->anio_destino;
 
+        $previousIgnoreUserAbort = (bool) ignore_user_abort(true);
+
         try {
             // Ampliar el límite de ejecución PHP para el clonado síncrono (acotado al presupuesto del servicio)
             @set_time_limit(CrearNuevoCicloService::PROCESS_TIMEOUT_SECONDS + 100);
@@ -53,6 +55,8 @@ class SistemaController extends Controller
 
             return redirect()->back()
                 ->with('error', 'Ocurrió un error crítico: '.$e->getMessage());
+        } finally {
+            ignore_user_abort($previousIgnoreUserAbort);
         }
     }
 }

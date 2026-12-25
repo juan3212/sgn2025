@@ -13,6 +13,10 @@ class CrearNuevoCicloService
 {
     public const PROCESS_TIMEOUT_SECONDS = 1700;
 
+    public const LOCK_KEY_PREFIX = 'school-cycle-overlap:';
+
+    public const LOCK_EXPIRES_AFTER = 1900;
+
     /**
      * @var array<int, string>
      */
@@ -58,6 +62,11 @@ class CrearNuevoCicloService
     public function targetDatabaseName(string $year): string
     {
         return 'sgn'.$year;
+    }
+
+    public static function lockKey(string $year): string
+    {
+        return self::LOCK_KEY_PREFIX.$year;
     }
 
     /**
@@ -166,6 +175,8 @@ class CrearNuevoCicloService
         ?string $originDatabase = null,
         ?string $connectionName = null,
         ?callable $logger = null,
+        ?int $requestedBy = null,
+        bool $acquireLock = true,
     ): array {
         $emit = static function (string $level, string $message) use ($logger): void {
             if ($logger !== null) {
@@ -191,95 +202,132 @@ class CrearNuevoCicloService
             return ['success' => false, 'error' => $error];
         }
 
-        $dbDestino = $this->targetDatabaseName($newYear);
+        $lock = null;
+        if ($acquireLock) {
+            $store = $this->databaseManager->schemaCacheRepository($connection);
+            if (method_exists($store->getStore(), 'lock')) {
+                $lockKey = self::lockKey($newYear);
+                $candidateLock = $store->lock($lockKey, self::LOCK_EXPIRES_AFTER);
 
-        $emit('info', "Iniciando proceso: {$dbOrigen} -> {$dbDestino}");
+                if (! $candidateLock->get()) {
+                    $error = "Ya existe una creación en curso para el ciclo escolar {$newYear}. Intenta nuevamente cuando finalice.";
+                    $emit('error', $error);
+                    Log::warning('CrearNuevoCiclo omitido por ejecución concurrente activa para el mismo año', [
+                        'year' => $newYear,
+                        'lock_key' => $lockKey,
+                        'requested_by' => $requestedBy,
+                    ]);
 
-        // 1. Verificar si ya existe
-        if ($this->schemaExists($dbDestino, $connection)) {
-            $error = "¡La base de datos {$dbDestino} ya existe! Proceso abortado para evitar borrar datos.";
-            $emit('error', $error);
+                    return ['success' => false, 'error' => $error, 'origen' => $dbOrigen, 'destino' => $this->targetDatabaseName($newYear)];
+                }
 
-            return ['success' => false, 'error' => $error, 'origen' => $dbOrigen, 'destino' => $dbDestino];
+                $lock = $candidateLock;
+            }
         }
-
-        // 2. Crear la nueva Base de Datos
-        $emit('info', "Creando base de datos {$dbDestino}...");
-        DB::connection($connection)->statement("CREATE DATABASE `{$dbDestino}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
-        $databaseCreated = true;
-
-        $switchedToDestino = false;
-        $foreignKeyChecksDisabled = false;
-        $cleanupCompleted = false;
 
         try {
-            // 3. Clonar Estructura y Datos con Process (sin pipe de shell ni contraseña en argv)
-            $emit('info', 'Clonando tablas y datos (esto puede tardar unos segundos)...');
+            $dbDestino = $this->targetDatabaseName($newYear);
 
-            $cloneError = $this->cloneDatabase($connection, $dbOrigen, $dbDestino, $emit);
-            if ($cloneError !== null) {
-                return ['success' => false, 'error' => $cloneError, 'origen' => $dbOrigen, 'destino' => $dbDestino];
+            $emit('info', "Iniciando proceso: {$dbOrigen} -> {$dbDestino}");
+
+            // 1. Verificar si ya existe
+            if ($this->schemaExists($dbDestino, $connection)) {
+                $error = "¡La base de datos {$dbDestino} ya existe! Proceso abortado para evitar borrar datos.";
+                $emit('error', $error);
+
+                return ['success' => false, 'error' => $error, 'origen' => $dbOrigen, 'destino' => $dbDestino];
             }
 
-            // 4. Conectarse a la NUEVA base de datos para limpiar
-            $emit('info', "Limpiando datos antiguos en {$dbDestino}...");
+            // 2. Crear la nueva Base de Datos
+            $emit('info', "Creando base de datos {$dbDestino}...");
+            DB::connection($connection)->statement("CREATE DATABASE `{$dbDestino}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci");
+            $databaseCreated = true;
 
-            // Marcar antes de mutar configuración para garantizar restauración en finally si falla la reconexión
-            $switchedToDestino = true;
-            $this->databaseManager->switchDatabase($connection, $dbDestino);
+            $switchedToDestino = false;
+            $foreignKeyChecksDisabled = false;
+            $cleanupCompleted = false;
 
-            // 5. Ejecutar Limpieza (Truncate)
-            DB::connection($connection)->statement('SET FOREIGN_KEY_CHECKS=0;');
-            $foreignKeyChecksDisabled = true;
+            try {
+                // 3. Clonar Estructura y Datos con Process (sin pipe de shell ni contraseña en argv)
+                $emit('info', 'Clonando tablas y datos (esto puede tardar unos segundos)...');
 
-            foreach (self::TABLAS_PARA_LIMPIAR as $tabla) {
-                if (Schema::connection($connection)->hasTable($tabla)) {
-                    DB::connection($connection)->table($tabla)->truncate();
-                    $emit('line', " - Tabla {$tabla} limpiada.");
+                $cloneError = $this->cloneDatabase($connection, $dbOrigen, $dbDestino, $emit);
+                if ($cloneError !== null) {
+                    return ['success' => false, 'error' => $cloneError, 'origen' => $dbOrigen, 'destino' => $dbDestino];
+                }
+
+                // 4. Conectarse a la NUEVA base de datos para limpiar
+                $emit('info', "Limpiando datos antiguos en {$dbDestino}...");
+
+                // Marcar antes de mutar configuración para garantizar restauración en finally si falla la reconexión
+                $switchedToDestino = true;
+                $this->databaseManager->switchDatabase($connection, $dbDestino);
+
+                // 5. Ejecutar Limpieza (Truncate)
+                DB::connection($connection)->statement('SET FOREIGN_KEY_CHECKS=0;');
+                $foreignKeyChecksDisabled = true;
+
+                foreach (self::TABLAS_PARA_LIMPIAR as $tabla) {
+                    if (Schema::connection($connection)->hasTable($tabla)) {
+                        DB::connection($connection)->table($tabla)->truncate();
+                        $emit('line', " - Tabla {$tabla} limpiada.");
+                    }
+                }
+
+                $emit('info', '4. Ejecutando promoción de estudiantes...');
+                $resultados = $this->promoverEstudiantes($connection);
+                $cleanupCompleted = true;
+            } finally {
+                if ($foreignKeyChecksDisabled) {
+                    try {
+                        DB::connection($connection)->statement('SET FOREIGN_KEY_CHECKS=1;');
+                    } catch (Throwable) {
+                        // No impedir la restauración de la conexión original si la sesión actual falló
+                    }
+                }
+
+                if ($switchedToDestino) {
+                    // Restaurar la conexión original (crítico para colas, CLI encadenado y Artisan::call desde HTTP)
+                    $this->databaseManager->switchDatabase($connection, $dbOrigen);
+                }
+
+                if ($databaseCreated && ! $cleanupCompleted) {
+                    try {
+                        DB::connection($connection)->statement("DROP DATABASE `{$dbDestino}`");
+                    } catch (Throwable) {
+                        // No enmascarar la excepción original si falla el rollback del esquema parcial
+                    }
                 }
             }
 
-            $emit('info', '4. Ejecutando promoción de estudiantes...');
-            $resultados = $this->promoverEstudiantes($connection);
-            $cleanupCompleted = true;
+            // Invalidar caché solo cuando el nuevo ciclo quedó limpio, promovido y la conexión restaurada
+            $this->databaseManager->forgetSchemaCache($dbDestino, $connection);
+
+            $emit('info', '=== PROCESO COMPLETADO ===');
+            $emit('info', 'Resumen de Promoción:');
+            $emit('info', '- Promovidos por regla especial: '.$resultados['excepcion']);
+            $emit('info', '- Promovidos al siguiente grado: '.$resultados['regular']);
+            $emit('info', '- Sin cambios (Grado Máximo): '.$resultados['sin_cambios']);
+
+            Log::info('CrearNuevoCiclo completed', [
+                'year' => $newYear,
+                'origen' => $dbOrigen,
+                'destino' => $dbDestino,
+                'promocion' => $resultados,
+                'requested_by' => $requestedBy,
+            ]);
+
+            return [
+                'success' => true,
+                'origen' => $dbOrigen,
+                'destino' => $dbDestino,
+                'promocion' => $resultados,
+            ];
         } finally {
-            if ($foreignKeyChecksDisabled) {
-                try {
-                    DB::connection($connection)->statement('SET FOREIGN_KEY_CHECKS=1;');
-                } catch (Throwable) {
-                    // No impedir la restauración de la conexión original si la sesión actual falló
-                }
-            }
-
-            if ($switchedToDestino) {
-                // Restaurar la conexión original (crítico para colas, CLI encadenado y Artisan::call desde HTTP)
-                $this->databaseManager->switchDatabase($connection, $dbOrigen);
-            }
-
-            if ($databaseCreated && ! $cleanupCompleted) {
-                try {
-                    DB::connection($connection)->statement("DROP DATABASE `{$dbDestino}`");
-                } catch (Throwable) {
-                    // No enmascarar la excepción original si falla el rollback del esquema parcial
-                }
+            if ($lock !== null) {
+                $lock->release();
             }
         }
-
-        // Invalidar caché solo cuando el nuevo ciclo quedó limpio, promovido y la conexión restaurada
-        $this->databaseManager->forgetSchemaCache($dbDestino, $connection);
-
-        $emit('info', '=== PROCESO COMPLETADO ===');
-        $emit('info', 'Resumen de Promoción:');
-        $emit('info', '- Promovidos por regla especial: '.$resultados['excepcion']);
-        $emit('info', '- Promovidos al siguiente grado: '.$resultados['regular']);
-        $emit('info', '- Sin cambios (Grado Máximo): '.$resultados['sin_cambios']);
-
-        return [
-            'success' => true,
-            'origen' => $dbOrigen,
-            'destino' => $dbDestino,
-            'promocion' => $resultados,
-        ];
     }
 
     /**

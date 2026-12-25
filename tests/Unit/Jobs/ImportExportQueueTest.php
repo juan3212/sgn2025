@@ -555,12 +555,23 @@ class ImportExportQueueTest extends TestCase
         $this->assertNull($existingResponse->getSession()->get('success'));
         Process::assertNothingRan();
 
-        // New year -> executes synchronously via Process with MYSQL_PWD and returns full console output
+        // New year -> executes synchronously via Process with MYSQL_PWD, sets ignore_user_abort(true) during run, and restores it
         Session::flush();
+        $previousAbort = (bool) ignore_user_abort(false);
+        $abortDuringProcess = null;
+        Process::fake(function () use (&$abortDuringProcess) {
+            $abortDuringProcess = (bool) ignore_user_abort();
+
+            return Process::result(output: '', exitCode: 0);
+        });
+
         $okResponse = $sistemaController->crearNuevoCiclo(Request::create('/crear-ciclo', 'POST', ['anio_destino' => '2027']));
         $this->assertSame(302, $okResponse->getStatusCode());
         $this->assertStringContainsString('creado exitosamente', (string) $okResponse->getSession()->get('success'));
         $this->assertStringContainsString('PROCESO COMPLETADO', (string) $okResponse->getSession()->get('console_output'));
+        $this->assertTrue($abortDuringProcess);
+        $this->assertFalse((bool) ignore_user_abort());
+        ignore_user_abort($previousAbort);
         Queue::assertNotPushed(CrearNuevoCicloJob::class);
 
         Process::assertRan(fn ($process): bool => is_array($process->command)

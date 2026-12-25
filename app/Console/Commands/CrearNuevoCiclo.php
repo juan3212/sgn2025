@@ -42,6 +42,11 @@ class CrearNuevoCiclo extends Command
             'databaseManager' => $databaseManager,
         ]);
 
+        $requestedByOption = $this->option('requested-by');
+        $requestedBy = is_numeric($requestedByOption)
+            ? (int) $requestedByOption
+            : (is_numeric(auth()->id()) ? (int) auth()->id() : null);
+
         $queueTarget = $databaseManager->resolveHeavyQueueTarget();
         $queueDriver = Config::get("queue.connections.{$queueTarget['connection']}.driver");
 
@@ -55,15 +60,11 @@ class CrearNuevoCiclo extends Command
                         default => $this->info($message),
                     };
                 },
+                requestedBy: $requestedBy,
             );
 
             return $result['success'] ? self::SUCCESS : self::FAILURE;
         }
-
-        $requestedByOption = $this->option('requested-by');
-        $requestedBy = is_numeric($requestedByOption)
-            ? (int) $requestedByOption
-            : (is_numeric(auth()->id()) ? (int) auth()->id() : null);
 
         try {
             $queued = $cicloService->encolar($newYear, requestedBy: $requestedBy);

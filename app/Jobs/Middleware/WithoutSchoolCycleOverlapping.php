@@ -2,6 +2,7 @@
 
 namespace App\Jobs\Middleware;
 
+use App\Services\CrearNuevoCicloService;
 use App\Services\SchoolDatabaseManager;
 use Closure;
 use Illuminate\Support\Facades\Log;
@@ -10,14 +11,14 @@ class WithoutSchoolCycleOverlapping
 {
     public function __construct(
         private readonly string $year,
-        private readonly int $expiresAfter = 1900,
+        private readonly int $expiresAfter = CrearNuevoCicloService::LOCK_EXPIRES_AFTER,
         private readonly ?string $connection = null,
     ) {}
 
     public function handle(object $job, Closure $next): void
     {
         $store = app(SchoolDatabaseManager::class)->schemaCacheRepository($this->connection);
-        $lockKey = 'school-cycle-overlap:'.$this->year;
+        $lockKey = CrearNuevoCicloService::lockKey($this->year);
 
         if (! method_exists($store->getStore(), 'lock')) {
             $next($job);

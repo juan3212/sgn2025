@@ -50,6 +50,8 @@ class CrearNuevoCicloJob implements ShouldQueue
             $this->year,
             $this->schoolDatabase,
             $this->databaseConnection,
+            requestedBy: $this->requestedBy,
+            acquireLock: false,
         );
 
         if (! $result['success']) {
