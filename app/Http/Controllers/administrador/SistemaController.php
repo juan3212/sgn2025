@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\administrador;
 
 use App\Http\Controllers\Controller;
+use App\Services\SchoolDatabaseManager;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\Config;
@@ -28,8 +29,11 @@ class SistemaController extends Controller
             // Log para auditoría
             Log::warning('El usuario '.auth()->user()->id." inició la creación del ciclo {$anio}");
 
-            // 3. Encolar (o ejecutar en modo sync) mediante el comando Artisan
-            $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => $anio]);
+            // 3. Encolar (o ejecutar en modo sync) mediante el comando Artisan preservando requested-by
+            $exitCode = Artisan::call('app:crear-nuevo-ciclo', [
+                'year' => $anio,
+                '--requested-by' => auth()->id(),
+            ]);
             $output = Artisan::output();
 
             if ($exitCode !== 0) {
@@ -38,8 +42,8 @@ class SistemaController extends Controller
                     ->with('console_output', nl2br(e($output)));
             }
 
-            $queueConnection = (string) Config::get('queue.default', 'sync');
-            $isSync = Config::get("queue.connections.{$queueConnection}.driver") === 'sync';
+            $queueTarget = app(SchoolDatabaseManager::class)->resolveHeavyQueueTarget();
+            $isSync = Config::get("queue.connections.{$queueTarget['connection']}.driver") === 'sync';
             $message = $isSync
                 ? "¡Ciclo escolar {$anio} creado exitosamente!"
                 : "¡Creación del ciclo escolar {$anio} encolada correctamente!";
@@ -47,7 +51,7 @@ class SistemaController extends Controller
             return redirect()->back()
                 ->with('success', $message)
                 ->with('console_output', nl2br(e($output)));
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
             Log::error("Error creando ciclo {$anio}: ".$e->getMessage());
 
             return redirect()->back()

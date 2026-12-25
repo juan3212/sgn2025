@@ -11,6 +11,8 @@ use Throwable;
 
 class CrearNuevoCicloService
 {
+    public const PROCESS_TIMEOUT_SECONDS = 1700;
+
     /**
      * @var array<int, string>
      */
@@ -119,11 +121,19 @@ class CrearNuevoCicloService
             ];
         }
 
+        $queueTarget = $this->databaseManager->resolveHeavyQueueTarget();
+
         $this->databaseManager->dispatchOnQueueDatabase(
-            static function () use ($newYear, $dbOrigen, $connection, $requestedBy): void {
-                CrearNuevoCicloJob::dispatch($newYear, $dbOrigen, $connection, $requestedBy);
+            static function () use ($newYear, $dbOrigen, $connection, $requestedBy, $queueTarget): void {
+                $pending = CrearNuevoCicloJob::dispatch($newYear, $dbOrigen, $connection, $requestedBy);
+                $pending->onConnection($queueTarget['connection']);
+
+                if ($queueTarget['queue'] !== null) {
+                    $pending->onQueue($queueTarget['queue']);
+                }
             },
             $connection,
+            $queueTarget['connection'],
         );
 
         return [
@@ -131,6 +141,8 @@ class CrearNuevoCicloService
             'origen' => $dbOrigen,
             'destino' => $dbDestino,
             'connection' => $connection,
+            'queue_connection' => $queueTarget['connection'],
+            'queue' => $queueTarget['queue'],
         ];
     }
 
@@ -201,6 +213,7 @@ class CrearNuevoCicloService
 
         $switchedToDestino = false;
         $foreignKeyChecksDisabled = false;
+        $cleanupCompleted = false;
 
         try {
             // Marcar antes de mutar configuración para garantizar restauración en finally si falla la reconexión
@@ -220,6 +233,7 @@ class CrearNuevoCicloService
 
             $emit('info', '4. Ejecutando promoción de estudiantes...');
             $resultados = $this->promoverEstudiantes($connection);
+            $cleanupCompleted = true;
         } finally {
             if ($foreignKeyChecksDisabled) {
                 try {
@@ -232,6 +246,14 @@ class CrearNuevoCicloService
             if ($switchedToDestino) {
                 // Restaurar la conexión original (crítico para colas, CLI encadenado y Artisan::call desde HTTP)
                 $this->databaseManager->switchDatabase($connection, $dbOrigen);
+            }
+
+            if (! $cleanupCompleted) {
+                try {
+                    DB::connection($connection)->statement("DROP DATABASE `{$dbDestino}`");
+                } catch (Throwable) {
+                    // No enmascarar la excepción original si falla el rollback del esquema parcial
+                }
             }
         }
 
@@ -296,7 +318,7 @@ class CrearNuevoCicloService
                 ['--routines', '--result-file='.$dumpFile, $dbOrigen]
             );
 
-            $dumpResult = Process::forever()->env($env)->run($dumpCommand);
+            $dumpResult = Process::timeout(self::PROCESS_TIMEOUT_SECONDS)->env($env)->run($dumpCommand);
 
             if ($dumpResult->failed()) {
                 $error = 'Error al exportar la base de datos origen con mysqldump. Verifica que mysqldump esté instalado y las credenciales sean correctas.';
@@ -325,7 +347,7 @@ class CrearNuevoCicloService
 
             $importCommand = array_merge(['mysql'], $connectionArgs, [$dbDestino]);
 
-            $importResult = Process::forever()->env($env)->input($stream)->run($importCommand);
+            $importResult = Process::timeout(self::PROCESS_TIMEOUT_SECONDS)->env($env)->input($stream)->run($importCommand);
 
             if ($importResult->failed()) {
                 $error = 'Error al importar el respaldo en la nueva base de datos con mysql.';

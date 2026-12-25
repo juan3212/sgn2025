@@ -3,6 +3,7 @@
 namespace App\Jobs;
 
 use App\Jobs\Middleware\SetSchoolDatabaseConnection;
+use App\Jobs\Middleware\WithoutSchoolCycleOverlapping;
 use App\Services\CrearNuevoCicloService;
 use DomainException;
 use Illuminate\Bus\Queueable;
@@ -11,14 +12,17 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
+use Throwable;
 
 class CrearNuevoCicloJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    public const LOCK_EXPIRES_AFTER = 1900;
+
     public int $tries = 1;
 
-    public int $timeout = 0;
+    public int $timeout = 1800;
 
     public bool $failOnTimeout = true;
 
@@ -35,6 +39,7 @@ class CrearNuevoCicloJob implements ShouldQueue
     public function middleware(): array
     {
         return [
+            new WithoutSchoolCycleOverlapping($this->year, self::LOCK_EXPIRES_AFTER, $this->databaseConnection),
             new SetSchoolDatabaseConnection($this->schoolDatabase, $this->databaseConnection),
         ];
     }
@@ -67,6 +72,18 @@ class CrearNuevoCicloJob implements ShouldQueue
             'destino' => $result['destino'] ?? $service->targetDatabaseName($this->year),
             'promocion' => $result['promocion'] ?? [],
             'requested_by' => $this->requestedBy,
+        ]);
+    }
+
+    public function failed(Throwable $exception): void
+    {
+        Log::error('CrearNuevoCicloJob failed permanently', [
+            'year' => $this->year,
+            'origen' => $this->schoolDatabase,
+            'destino' => 'sgn'.$this->year,
+            'requested_by' => $this->requestedBy,
+            'exception' => $exception::class,
+            'error' => $exception->getMessage(),
         ]);
     }
 }

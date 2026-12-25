@@ -17,7 +17,7 @@ class ImportarArchivoJob implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    public int $tries = 3;
+    public int $tries = 1;
 
     public int $timeout = 300;
 
@@ -31,6 +31,7 @@ class ImportarArchivoJob implements ShouldQueue
         public ?string $databaseConnection = null,
         public ?int $requestedBy = null,
         public bool $deleteAfterProcess = true,
+        public ?string $transferId = null,
     ) {}
 
     /**
@@ -46,8 +47,10 @@ class ImportarArchivoJob implements ShouldQueue
     public function handle(ImportExportQueueService $service): void
     {
         $service->ejecutarImportacion($this->tipo, $this->filePath, $this->disk);
+        $service->actualizarEstadoTransferencia($this->transferId, 'completed');
 
         Log::info('ImportarArchivoJob completed', [
+            'transfer_id' => $this->transferId,
             'tipo' => $this->tipo,
             'disk' => $this->disk,
             'school_database' => $this->schoolDatabase,
@@ -59,15 +62,24 @@ class ImportarArchivoJob implements ShouldQueue
 
     public function failed(Throwable $exception): void
     {
+        $failedPath = $this->preserveFailedFile();
+
+        app(ImportExportQueueService::class)->actualizarEstadoTransferencia(
+            $this->transferId,
+            'failed',
+            $exception->getMessage(),
+            $failedPath,
+        );
+
         Log::error('ImportarArchivoJob failed', [
+            'transfer_id' => $this->transferId,
             'tipo' => $this->tipo,
             'disk' => $this->disk,
+            'failed_path' => $failedPath,
             'school_database' => $this->schoolDatabase,
             'requested_by' => $this->requestedBy,
             'error' => $exception->getMessage(),
         ]);
-
-        $this->cleanupStagedFile();
     }
 
     private function cleanupStagedFile(): void
@@ -79,7 +91,30 @@ class ImportarArchivoJob implements ShouldQueue
         try {
             Storage::disk($this->disk)->delete($this->filePath);
         } catch (Throwable) {
-            // Do not fail job completion or failure handling on temp file cleanup
+            // Do not fail job completion on temp file cleanup
+        }
+    }
+
+    private function preserveFailedFile(): ?string
+    {
+        try {
+            $storage = Storage::disk($this->disk);
+            if (! $storage->exists($this->filePath)) {
+                return null;
+            }
+
+            $targetPath = ImportExportQueueService::IMPORTS_FAILED_PREFIX.basename($this->filePath);
+            if ($targetPath === $this->filePath) {
+                return $this->filePath;
+            }
+
+            if ($storage->move($this->filePath, $targetPath)) {
+                return $targetPath;
+            }
+
+            return $this->filePath;
+        } catch (Throwable) {
+            return null;
         }
     }
 }

@@ -4,22 +4,14 @@ namespace App\Services;
 
 use App\Exports\FacturacionExport;
 use App\Exports\InformeMateriasReprobadasExport;
-use App\Exports\PlanillaNotasPeriodoExport;
 use App\Exports\UsersExport;
-use App\Http\Controllers\administrador\informesController;
 use App\Imports\ChangeGradeImport;
 use App\Imports\ChangePasswordImport;
 use App\Imports\UsersImport;
 use App\Imports\UsersImportTeachers;
 use App\Jobs\ExportarArchivoJob;
 use App\Jobs\ImportarArchivoJob;
-use App\Models\Competencia;
-use App\Models\Materia;
-use App\Models\Usuario;
-use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
-use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\UploadedFile;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -43,21 +35,34 @@ class ImportExportQueueService
 
     public const EXPORT_INFORME_MATERIAS = 'informe_materias';
 
-    public const EXPORT_PLANILLA_NOTAS = 'planilla_notas';
-
     public const DEFAULT_DISK = 'local';
+
+    public const IMPORTS_QUEUED_PREFIX = 'imports/queued/';
+
+    public const IMPORTS_FAILED_PREFIX = 'imports/failed/';
+
+    public const EXPORTS_QUEUED_PREFIX = 'exports/queued/';
+
+    public const TRANSFER_CACHE_PREFIX = 'transfer_status:';
+
+    public const DEFAULT_TRANSFER_TTL_SECONDS = 3600;
 
     private SchoolDatabaseManager $databaseManager;
 
-    public function __construct(?SchoolDatabaseManager $databaseManager = null)
-    {
+    private ExportDataService $exportDataService;
+
+    public function __construct(
+        ?SchoolDatabaseManager $databaseManager = null,
+        ?ExportDataService $exportDataService = null,
+    ) {
         $this->databaseManager = $databaseManager ?? app(SchoolDatabaseManager::class);
+        $this->exportDataService = $exportDataService ?? app(ExportDataService::class);
     }
 
     /**
      * Stage uploaded file (if needed) and enqueue an Excel/CSV import job with school DB context.
      *
-     * @return array{queued: bool, tipo: string, path: string, disk: string, school_database: ?string}
+     * @return array{queued: bool, id: string, tipo: string, path: string, disk: string, school_database: ?string}
      */
     public function encolarImportacion(
         string $tipo,
@@ -71,13 +76,13 @@ class ImportExportQueueService
         $targetDisk = ($disk !== null && $disk !== '') ? $disk : self::DEFAULT_DISK;
 
         if ($file instanceof UploadedFile) {
-            $extension = strtolower((string) ($file->getClientOriginalExtension() ?: $file->extension() ?: 'xlsx'));
+            $extension = strtolower((string) ($file->getClientOriginalExtension() ?: $file->extension() ?: ''));
             if (! in_array($extension, ['xlsx', 'csv'], true)) {
                 throw new InvalidArgumentException("Extensión de archivo no permitida para importación: {$extension}");
             }
 
             $filename = Str::uuid()->toString().'.'.$extension;
-            $storedPath = Storage::disk($targetDisk)->putFileAs('imports/queued', $file, $filename);
+            $storedPath = Storage::disk($targetDisk)->putFileAs(rtrim(self::IMPORTS_QUEUED_PREFIX, '/'), $file, $filename);
 
             if (! is_string($storedPath) || $storedPath === '') {
                 throw new RuntimeException('No se pudo almacenar el archivo temporal para la importación en cola.');
@@ -85,15 +90,27 @@ class ImportExportQueueService
 
             $shouldDelete = $deleteAfterProcess ?? true;
         } else {
-            $storedPath = $file;
+            $storedPath = $this->sanitizeRelativePath($file, self::IMPORTS_QUEUED_PREFIX, ['xlsx', 'csv']);
             $shouldDelete = $deleteAfterProcess ?? false;
         }
 
         $context = $this->resolveDatabaseContext();
+        $transferId = Str::uuid()->toString();
+        $queueTarget = $this->databaseManager->resolveHeavyQueueTarget();
+
+        $this->registrarEstadoTransferencia(
+            $transferId,
+            'import',
+            $tipo,
+            $requestedBy,
+            $context['database'],
+            $targetDisk,
+            $storedPath,
+        );
 
         $this->databaseManager->dispatchOnQueueDatabase(
-            static function () use ($tipo, $storedPath, $targetDisk, $context, $requestedBy, $shouldDelete): void {
-                ImportarArchivoJob::dispatch(
+            static function () use ($tipo, $storedPath, $targetDisk, $context, $requestedBy, $shouldDelete, $transferId, $queueTarget): void {
+                $pending = ImportarArchivoJob::dispatch(
                     $tipo,
                     $storedPath,
                     $targetDisk,
@@ -101,13 +118,21 @@ class ImportExportQueueService
                     $context['connection'],
                     $requestedBy,
                     $shouldDelete,
+                    $transferId,
                 );
+                $pending->onConnection($queueTarget['connection']);
+
+                if ($queueTarget['queue'] !== null) {
+                    $pending->onQueue($queueTarget['queue']);
+                }
             },
             $context['connection'],
+            $queueTarget['connection'],
         );
 
         return [
             'queued' => true,
+            'id' => $transferId,
             'tipo' => $tipo,
             'path' => $storedPath,
             'disk' => $targetDisk,
@@ -119,7 +144,7 @@ class ImportExportQueueService
      * Enqueue an Excel/CSV export job using only serializable filter payloads and school DB context.
      *
      * @param  array<string, mixed>  $filters
-     * @return array{queued: bool, tipo: string, path: string, formato: string, disk: string, school_database: ?string}
+     * @return array{queued: bool, id: string, tipo: string, path: string, formato: string, disk: string, school_database: ?string}
      */
     public function encolarExportacion(
         string $tipo,
@@ -134,9 +159,10 @@ class ImportExportQueueService
         $normalizedFormat = strtolower($formato) === 'csv' ? 'csv' : 'xlsx';
         $targetDisk = ($disk !== null && $disk !== '') ? $disk : self::DEFAULT_DISK;
         $path = ($outputPath !== null && $outputPath !== '')
-            ? $outputPath
+            ? $this->sanitizeRelativePath($outputPath, self::EXPORTS_QUEUED_PREFIX, ['xlsx', 'csv'])
             : sprintf(
-                'exports/queued/%s_%s_%s.%s',
+                '%s%s_%s_%s.%s',
+                self::EXPORTS_QUEUED_PREFIX,
                 $tipo,
                 date('Ymd_His'),
                 substr(Str::uuid()->toString(), 0, 8),
@@ -144,10 +170,23 @@ class ImportExportQueueService
             );
 
         $context = $this->resolveDatabaseContext();
+        $transferId = Str::uuid()->toString();
+        $queueTarget = $this->databaseManager->resolveHeavyQueueTarget();
+
+        $this->registrarEstadoTransferencia(
+            $transferId,
+            'export',
+            $tipo,
+            $requestedBy,
+            $context['database'],
+            $targetDisk,
+            $path,
+            $normalizedFormat,
+        );
 
         $this->databaseManager->dispatchOnQueueDatabase(
-            static function () use ($tipo, $filters, $path, $normalizedFormat, $targetDisk, $context, $requestedBy): void {
-                ExportarArchivoJob::dispatch(
+            static function () use ($tipo, $filters, $path, $normalizedFormat, $targetDisk, $context, $requestedBy, $transferId, $queueTarget): void {
+                $pending = ExportarArchivoJob::dispatch(
                     $tipo,
                     $filters,
                     $path,
@@ -156,13 +195,21 @@ class ImportExportQueueService
                     $context['database'],
                     $context['connection'],
                     $requestedBy,
+                    $transferId,
                 );
+                $pending->onConnection($queueTarget['connection']);
+
+                if ($queueTarget['queue'] !== null) {
+                    $pending->onQueue($queueTarget['queue']);
+                }
             },
             $context['connection'],
+            $queueTarget['connection'],
         );
 
         return [
             'queued' => true,
+            'id' => $transferId,
             'tipo' => $tipo,
             'path' => $path,
             'formato' => $normalizedFormat,
@@ -174,13 +221,14 @@ class ImportExportQueueService
     public function ejecutarImportacion(string $tipo, string $filePath, string $disk = self::DEFAULT_DISK): void
     {
         $this->assertValidImportType($tipo);
+        $safePath = $this->sanitizeRelativePath($filePath, self::IMPORTS_QUEUED_PREFIX, ['xlsx', 'csv']);
 
-        if (! Storage::disk($disk)->exists($filePath)) {
-            throw new RuntimeException("El archivo de importación no existe en el disco {$disk}: {$filePath}");
+        if (! Storage::disk($disk)->exists($safePath)) {
+            throw new RuntimeException("El archivo de importación no existe en el disco {$disk}: {$safePath}");
         }
 
         $import = $this->buildImport($tipo);
-        Excel::import($import, $filePath, $disk);
+        Excel::import($import, $safePath, $disk);
     }
 
     /**
@@ -194,17 +242,18 @@ class ImportExportQueueService
         string $disk = self::DEFAULT_DISK,
     ): string {
         $this->assertValidExportType($tipo);
+        $safePath = $this->sanitizeRelativePath($outputPath, self::EXPORTS_QUEUED_PREFIX, ['xlsx', 'csv']);
 
         $writerType = strtolower($formato) === 'csv' ? ExcelWriter::CSV : ExcelWriter::XLSX;
         $export = $this->buildExport($tipo, $filters);
 
-        $stored = Excel::store($export, $outputPath, $disk, $writerType);
+        $stored = Excel::store($export, $safePath, $disk, $writerType);
 
         if ($stored === false) {
-            throw new RuntimeException("No se pudo guardar el archivo de exportación en {$disk}:{$outputPath}");
+            throw new RuntimeException("No se pudo guardar el archivo de exportación en {$disk}:{$safePath}");
         }
 
-        return $outputPath;
+        return $safePath;
     }
 
     public function buildImport(string $tipo): object
@@ -227,79 +276,129 @@ class ImportExportQueueService
     public function buildExport(string $tipo, array $filters = []): object
     {
         return match ($tipo) {
-            self::EXPORT_USUARIOS => new UsersExport($this->buildUsuariosExportQuery($filters)),
-            self::EXPORT_FACTURACION => new FacturacionExport($this->buildFacturacionExportQuery()),
+            self::EXPORT_USUARIOS => new UsersExport($this->exportDataService->buildUsuariosQuery($filters)),
+            self::EXPORT_FACTURACION => new FacturacionExport($this->exportDataService->buildFacturacionQuery()),
             self::EXPORT_INFORME_MATERIAS => $this->buildInformeMateriasExport($filters),
-            self::EXPORT_PLANILLA_NOTAS => $this->buildPlanillaNotasExport($filters),
             default => throw new InvalidArgumentException("Tipo de exportación no soportado: {$tipo}"),
         };
     }
 
-    /**
-     * @param  array<string, mixed>  $filters
-     */
-    private function buildUsuariosExportQuery(array $filters): EloquentBuilder
-    {
-        $query = Usuario::withoutGlobalScope('usuarioRetirado')
-            ->select(
-                'usuarios.id as id',
-                'usuarios.nombre as nombre',
-                'usuarios.apellido as apellido',
-                'usuarios.nuip as nuip',
-                'usuarios.correo as correo',
-                'grados.grado as grado',
-                'grupos.grupo as grupo',
-                'roles.name as role',
-            )
-            ->leftJoin('usuario_grado', 'usuario_grado.usuario_id', '=', 'usuarios.id')
-            ->leftJoin('grados', 'grados.id', '=', 'usuario_grado.grado_id')
-            ->leftJoin('grupos', 'grupos.id', '=', 'usuario_grado.grupo_id')
-            ->leftJoin('model_has_roles', 'model_has_roles.model_id', '=', 'usuarios.id')
-            ->leftJoin('roles', 'roles.id', '=', 'model_has_roles.role_id');
-
-        if (! empty($filters['grado'])) {
-            $query->where('grados.id', $filters['grado']);
+    public function actualizarEstadoTransferencia(
+        ?string $transferId,
+        string $status,
+        ?string $error = null,
+        ?string $failedPath = null,
+    ): void {
+        if ($transferId === null || $transferId === '') {
+            return;
         }
 
-        if (! empty($filters['grupo'])) {
-            $query->where('grupos.id', $filters['grupo']);
+        $cache = $this->databaseManager->schemaCacheRepository();
+        $key = self::TRANSFER_CACHE_PREFIX.$transferId;
+        $record = $cache->get($key);
+
+        if (! is_array($record)) {
+            return;
         }
 
-        if (! empty($filters['role'])) {
-            $query->where('roles.id', $filters['role']);
+        $record['status'] = $status;
+        $record['error'] = $error;
+        $record['updated_at'] = now()->toIso8601String();
+
+        if ($failedPath !== null) {
+            $record['failed_path'] = $failedPath;
         }
 
-        if (! empty($filters['solo_estudiantes'])) {
-            $query->where('roles.id', 2);
-        }
-
-        return $query;
+        $cache->put($key, $record, self::DEFAULT_TRANSFER_TTL_SECONDS);
     }
 
-    private function buildFacturacionExportQuery(): QueryBuilder
+    /**
+     * Retrieve public transfer status without exposing internal filesystem paths.
+     *
+     * @return array{id: string, operation: string, tipo: string, status: string, school_database: ?string, formato: ?string, error: ?string, created_at: string, expires_at: string}|null
+     */
+    public function obtenerEstadoTransferencia(string $transferId, ?int $requestedBy = null): ?array
     {
-        return DB::table('matricula_completada_info as info')
-            ->join('usuario_facturacion as fact', 'fact.estudiante_id', '=', 'info.estudiante_id')
-            ->join('usuarios', 'usuarios.id', '=', 'fact.acudiente_id')
-            ->join('usuarios as estudiantes', 'estudiantes.id', '=', 'fact.estudiante_id')
-            ->join('usuario_grado', 'usuario_grado.usuario_id', '=', 'estudiantes.id')
-            ->join('grados', 'grados.id', '=', DB::raw('(usuario_grado.grado_id)+1'))
-            ->leftJoin('usuario_contacto as contacto', function ($join) {
-                $join->on('contacto.id', '=', DB::raw('(SELECT id FROM usuario_contacto WHERE usuario_id = usuarios.id ORDER BY id ASC LIMIT 1)'));
-            })
-            ->select(
-                'info.estudiante_id',
-                'info.updated_at as fecha_facturacion',
-                'fact.*',
-                'usuarios.nombre as nombre_acudiente',
-                'usuarios.apellido as apellido_acudiente',
-                'usuarios.nuip as nuip_acudiente',
-                'estudiantes.*',
-                'usuario_grado.*',
-                'grados.*',
-                'contacto.*'
-            )
-            ->orderBy('info.estudiante_id');
+        $record = $this->databaseManager->schemaCacheRepository()->get(self::TRANSFER_CACHE_PREFIX.$transferId);
+
+        if (! is_array($record)) {
+            return null;
+        }
+
+        if ($requestedBy !== null && ($record['requested_by'] ?? null) !== $requestedBy) {
+            return null;
+        }
+
+        return [
+            'id' => (string) $record['id'],
+            'operation' => (string) $record['operation'],
+            'tipo' => (string) $record['tipo'],
+            'status' => (string) $record['status'],
+            'school_database' => $record['school_database'] ?? null,
+            'formato' => $record['formato'] ?? null,
+            'error' => $record['error'] ?? null,
+            'created_at' => (string) $record['created_at'],
+            'expires_at' => (string) $record['expires_at'],
+        ];
+    }
+
+    /**
+     * Remove expired queued export and failed import files from disk.
+     */
+    public function limpiarArchivosExpirados(
+        string $disk = self::DEFAULT_DISK,
+        int $ttlSeconds = self::DEFAULT_TRANSFER_TTL_SECONDS,
+    ): int {
+        $storage = Storage::disk($disk);
+        $cutoff = time() - max(1, $ttlSeconds);
+        $deleted = 0;
+
+        foreach ([rtrim(self::EXPORTS_QUEUED_PREFIX, '/'), rtrim(self::IMPORTS_FAILED_PREFIX, '/')] as $directory) {
+            if (! $storage->exists($directory)) {
+                continue;
+            }
+
+            foreach ($storage->files($directory) as $file) {
+                if ($storage->lastModified($file) <= $cutoff && $storage->delete($file)) {
+                    $deleted++;
+                }
+            }
+        }
+
+        return $deleted;
+    }
+
+    /**
+     * Validate a storage path against traversal, absolute paths, prefix, and extension allowlists.
+     *
+     * @param  array<int, string>  $allowedExtensions
+     */
+    public function sanitizeRelativePath(string $path, string $allowedPrefix, array $allowedExtensions): string
+    {
+        $normalized = str_replace('\\', '/', trim($path));
+
+        if (
+            $normalized === ''
+            || str_contains($normalized, "\0")
+            || str_starts_with($normalized, '/')
+            || preg_match('/^[A-Za-z]:\//', $normalized) === 1
+            || str_contains($normalized, '..')
+            || ! str_starts_with($normalized, $allowedPrefix)
+        ) {
+            throw new InvalidArgumentException("Ruta de archivo no permitida: {$path}");
+        }
+
+        $relativeName = substr($normalized, strlen($allowedPrefix));
+        if ($relativeName === '' || str_contains($relativeName, '/') || ! preg_match('/^[A-Za-z0-9._-]+$/', $relativeName)) {
+            throw new InvalidArgumentException("Nombre de archivo no permitido: {$path}");
+        }
+
+        $extension = strtolower(pathinfo($relativeName, PATHINFO_EXTENSION));
+        if (! in_array($extension, $allowedExtensions, true)) {
+            throw new InvalidArgumentException("Extensión de archivo no permitida: {$extension}");
+        }
+
+        return $normalized;
     }
 
     /**
@@ -311,7 +410,7 @@ class ImportExportQueueService
             return new InformeMateriasReprobadasExport($filters['informe']);
         }
 
-        $informe = app(informesController::class)->generarInforme(
+        $informe = $this->exportDataService->generarInformeMaterias(
             $filters['grado'] ?? null,
             $filters['grupo'] ?? null,
             $filters['materia'] ?? null,
@@ -323,99 +422,37 @@ class ImportExportQueueService
         return new InformeMateriasReprobadasExport($informe);
     }
 
-    /**
-     * @param  array<string, mixed>  $filters
-     */
-    private function buildPlanillaNotasExport(array $filters): PlanillaNotasPeriodoExport
-    {
-        $materiaId = $filters['materia_id'] ?? null;
-        $periodoId = $filters['periodo_id'] ?? null;
+    private function registrarEstadoTransferencia(
+        string $transferId,
+        string $operation,
+        string $tipo,
+        ?int $requestedBy,
+        ?string $schoolDatabase,
+        string $disk,
+        string $path,
+        ?string $formato = null,
+    ): void {
+        $now = now();
+        $record = [
+            'id' => $transferId,
+            'operation' => $operation,
+            'tipo' => $tipo,
+            'status' => 'queued',
+            'requested_by' => $requestedBy,
+            'school_database' => $schoolDatabase,
+            'disk' => $disk,
+            'path' => $path,
+            'formato' => $formato,
+            'error' => null,
+            'created_at' => $now->toIso8601String(),
+            'updated_at' => $now->toIso8601String(),
+            'expires_at' => $now->copy()->addSeconds(self::DEFAULT_TRANSFER_TTL_SECONDS)->toIso8601String(),
+        ];
 
-        if (! $materiaId || ! $periodoId) {
-            throw new InvalidArgumentException('Se requieren materia_id y periodo_id para exportar la planilla de notas.');
-        }
-
-        $materiaInfo = Materia::select(
-            'materias.materia_id',
-            'materias.grado_id',
-            'materias.grupo_id',
-            'grados.grado',
-            'grupos.grupo',
-            'bm.nombre_materia',
-        )
-            ->join('base_materia as bm', 'materias.materia_id', '=', 'bm.id')
-            ->join('grados', 'materias.grado_id', '=', 'grados.id')
-            ->join('grupos', 'materias.grupo_id', '=', 'grupos.id')
-            ->where('materias.id', $materiaId)
-            ->first();
-
-        if (! $materiaInfo) {
-            throw new RuntimeException("Materia {$materiaId} no encontrada para exportar la planilla de notas.");
-        }
-
-        $competencias = Competencia::select('competencias.*')
-            ->distinct()
-            ->with([
-                'actividades' => function ($query) use ($materiaId, $periodoId) {
-                    $query->where('materia_id', $materiaId)
-                        ->where('periodo_id', $periodoId);
-                },
-            ])
-            ->whereHas('materias', function ($query) use ($materiaId) {
-                $query->where('materias.id', $materiaId);
-            })
-            ->where('competencias.periodo_id', $periodoId)
-            ->get()
-            ->unique('id');
-
-        foreach ($competencias as $comp) {
-            if ($comp->actividades) {
-                $filtradas = $comp->actividades
-                    ->filter(fn ($act) => (int) $act->materia_id === (int) $materiaId && (int) $act->periodo_id === (int) $periodoId)
-                    ->unique('id')
-                    ->values();
-                $comp->setRelation('actividades', $filtradas);
-            }
-        }
-
-        $actividades = $competencias->pluck('actividades')->collapse()->unique('id')->values();
-
-        $estudiantes = Usuario::with([
-            'grupos',
-            'grados',
-            'roles',
-            'notas' => function ($query) use ($actividades) {
-                $query->whereIn('actividad_id', $actividades->pluck('id'));
-            },
-            'notasMateria' => function ($query) use ($materiaId, $periodoId) {
-                $query->where('materia_id', $materiaId)
-                    ->where('periodo_id', $periodoId);
-            },
-            'comentariosPeriodo' => function ($query) use ($periodoId) {
-                $query->where('periodo_id', $periodoId);
-            },
-        ])
-            ->whereHas('grados', function ($query) use ($materiaInfo) {
-                $query->where('grado_id', $materiaInfo->grado_id);
-            })
-            ->whereHas('grupos', function ($query) use ($materiaInfo) {
-                $query->where('grupo_id', $materiaInfo->grupo_id);
-            })
-            ->whereHas('roles', function ($query) {
-                $query->where('role_id', 2);
-            })
-            ->orderBy('apellido', 'asc')
-            ->orderBy('nombre', 'asc')
-            ->get();
-
-        return new PlanillaNotasPeriodoExport(
-            $materiaId,
-            (string) $materiaInfo->nombre_materia,
-            (string) $materiaInfo->grado,
-            (string) $materiaInfo->grupo,
-            $periodoId,
-            $competencias,
-            $estudiantes,
+        $this->databaseManager->schemaCacheRepository()->put(
+            self::TRANSFER_CACHE_PREFIX.$transferId,
+            $record,
+            self::DEFAULT_TRANSFER_TTL_SECONDS,
         );
     }
 
@@ -457,7 +494,6 @@ class ImportExportQueueService
             self::EXPORT_USUARIOS,
             self::EXPORT_FACTURACION,
             self::EXPORT_INFORME_MATERIAS,
-            self::EXPORT_PLANILLA_NOTAS,
         ], true)) {
             throw new InvalidArgumentException("Tipo de exportación no soportado: {$tipo}");
         }

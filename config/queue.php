@@ -15,6 +15,8 @@ return [
 
     'default' => env('QUEUE_CONNECTION', 'database'),
 
+    'heavy_connection' => env('HEAVY_QUEUE_CONNECTION'),
+
     /*
     |--------------------------------------------------------------------------
     | Queue Connections
@@ -40,6 +42,15 @@ return [
             'table' => env('DB_QUEUE_TABLE', 'jobs'),
             'queue' => env('DB_QUEUE', 'default'),
             'retry_after' => (int) env('DB_QUEUE_RETRY_AFTER', 90),
+            'after_commit' => false,
+        ],
+
+        'database_long' => [
+            'driver' => 'database',
+            'connection' => env('DB_QUEUE_CONNECTION'),
+            'table' => env('DB_QUEUE_TABLE', 'jobs'),
+            'queue' => env('DB_LONG_QUEUE', 'heavy'),
+            'retry_after' => (int) env('DB_LONG_QUEUE_RETRY_AFTER', 1900),
             'after_commit' => false,
         ],
 

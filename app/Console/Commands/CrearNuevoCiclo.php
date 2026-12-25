@@ -15,7 +15,7 @@ class CrearNuevoCiclo extends Command
      *
      * @var string
      */
-    protected $signature = 'app:crear-nuevo-ciclo {year : Año del nuevo ciclo} {--sync : Ejecutar de forma síncrona sin encolar}';
+    protected $signature = 'app:crear-nuevo-ciclo {year : Año del nuevo ciclo} {--sync : Ejecutar de forma síncrona sin encolar} {--requested-by= : ID del usuario solicitante}';
 
     /**
      * The console command description.
@@ -38,9 +38,14 @@ class CrearNuevoCiclo extends Command
     {
         $newYear = (string) $this->argument('year');
         $databaseManager = $this->databaseManager ?? app(SchoolDatabaseManager::class);
-        $cicloService = $this->cicloService ?? new CrearNuevoCicloService($databaseManager);
+        $cicloService = $this->cicloService ?? app(CrearNuevoCicloService::class, [
+            'databaseManager' => $databaseManager,
+        ]);
 
-        if ($this->option('sync')) {
+        $queueTarget = $databaseManager->resolveHeavyQueueTarget();
+        $queueDriver = Config::get("queue.connections.{$queueTarget['connection']}.driver");
+
+        if ($this->option('sync') || $queueDriver === 'sync') {
             $result = $cicloService->ejecutar(
                 $newYear,
                 logger: function (string $level, string $message): void {
@@ -55,8 +60,13 @@ class CrearNuevoCiclo extends Command
             return $result['success'] ? self::SUCCESS : self::FAILURE;
         }
 
+        $requestedByOption = $this->option('requested-by');
+        $requestedBy = is_numeric($requestedByOption)
+            ? (int) $requestedByOption
+            : (is_numeric(auth()->id()) ? (int) auth()->id() : null);
+
         try {
-            $queued = $cicloService->encolar($newYear);
+            $queued = $cicloService->encolar($newYear, requestedBy: $requestedBy);
         } catch (DomainException $e) {
             $this->error($e->getMessage());
 
@@ -69,15 +79,12 @@ class CrearNuevoCiclo extends Command
             return self::FAILURE;
         }
 
-        $queueConnection = (string) Config::get('queue.default', 'sync');
-        $queueDriver = Config::get("queue.connections.{$queueConnection}.driver");
+        $workerCommand = $queued['queue'] !== null
+            ? "php artisan queue:work {$queued['queue_connection']} --queue={$queued['queue']} --tries=1"
+            : "php artisan queue:work {$queued['queue_connection']} --tries=1";
 
-        if ($queueDriver === 'sync') {
-            $this->info("Proceso completado para el ciclo {$queued['destino']} desde {$queued['origen']}.");
-        } else {
-            $this->info("Creación del ciclo {$queued['destino']} encolada correctamente (origen: {$queued['origen']}).");
-            $this->line('Ejecute php artisan queue:work para procesar el trabajo en segundo plano.');
-        }
+        $this->info("Creación del ciclo {$queued['destino']} encolada correctamente (origen: {$queued['origen']}).");
+        $this->line("Ejecute {$workerCommand} para procesar el trabajo en segundo plano.");
 
         return self::SUCCESS;
     }

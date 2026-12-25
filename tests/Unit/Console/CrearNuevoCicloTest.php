@@ -6,6 +6,7 @@ use App\Jobs\CrearNuevoCicloJob;
 use App\Services\CrearNuevoCicloService;
 use App\Services\SchoolDatabaseManager;
 use DomainException;
+use Illuminate\Pipeline\Pipeline;
 use Illuminate\Process\PendingProcess;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Artisan;
@@ -16,6 +17,7 @@ use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use RuntimeException;
+use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
 
 class CrearNuevoCicloTest extends TestCase
@@ -103,8 +105,13 @@ class CrearNuevoCicloTest extends TestCase
         Cache::store('array')->put($cacheKey, true, 300);
 
         $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
+        $output = Artisan::output();
 
         $this->assertSame(0, $exitCode);
+        // In sync mode (without --sync), detailed table cleanup and promotion output is preserved
+        $this->assertStringContainsString('Tabla notas limpiada.', $output);
+        $this->assertStringContainsString('Resumen de Promoción:', $output);
+        $this->assertStringContainsString('=== PROCESO COMPLETADO ===', $output);
 
         // Password passed via MYSQL_PWD env, never exposed in command argv
         Process::assertRan(function (PendingProcess $process): bool {
@@ -140,7 +147,7 @@ class CrearNuevoCicloTest extends TestCase
         $this->assertNull(Cache::store('array')->get($cacheKey));
     }
 
-    public function test_restores_origin_connection_in_finally_even_when_cleanup_and_fk_restore_throw(): void
+    public function test_restores_origin_connection_and_drops_partial_db_in_finally_when_cleanup_and_fk_restore_throw(): void
     {
         Process::fake(fn () => Process::result(output: '', exitCode: 0));
 
@@ -162,11 +169,12 @@ class CrearNuevoCicloTest extends TestCase
         $this->assertTrue($caught, 'Original truncate exception must propagate without being masked by FK restore error');
         $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
         $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
+        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
         // Cache must NOT have been invalidated because the process did not finish cleanly
         $this->assertTrue(Cache::store('array')->get($cacheKey));
     }
 
-    public function test_restores_origin_config_when_reconnect_to_destination_fails(): void
+    public function test_restores_origin_config_and_drops_partial_db_when_reconnect_to_destination_fails(): void
     {
         Process::fake(fn () => Process::result(output: '', exitCode: 0));
 
@@ -181,28 +189,40 @@ class CrearNuevoCicloTest extends TestCase
 
         $this->assertTrue($caught);
         $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
+        $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
     }
 
-    public function test_enqueues_crear_nuevo_ciclo_job_when_queue_is_async_without_exposing_credentials(): void
+    public function test_enqueues_crear_nuevo_ciclo_job_on_heavy_queue_with_requested_by_and_without_credentials(): void
     {
         Config::set('queue.default', 'database');
         Queue::fake();
         Process::fake();
 
-        $exitCode = Artisan::call('app:crear-nuevo-ciclo', ['year' => '2027']);
+        $exitCode = Artisan::call('app:crear-nuevo-ciclo', [
+            'year' => '2027',
+            '--requested-by' => 77,
+        ]);
 
         $this->assertSame(0, $exitCode);
         Process::assertNothingRan();
 
-        Queue::assertPushed(CrearNuevoCicloJob::class, function (CrearNuevoCicloJob $job): bool {
+        Queue::assertPushedOn('heavy', CrearNuevoCicloJob::class, function (CrearNuevoCicloJob $job): bool {
             $serialized = serialize($job);
 
             return $job->year === '2027'
                 && $job->schoolDatabase === 'sgn2026'
                 && $job->databaseConnection === 'mysql'
+                && $job->requestedBy === 77
+                && $job->connection === 'database_long'
+                && $job->tries === 1
+                && $job->timeout === 1800
                 && ! str_contains($serialized, 'p@ss')
                 && ! str_contains($serialized, 'MYSQL_PWD');
         });
+
+        $retryAfter = (int) Config::get('queue.connections.database_long.retry_after');
+        $this->assertGreaterThan(1800, $retryAfter);
+        $this->assertGreaterThan(CrearNuevoCicloService::PROCESS_TIMEOUT_SECONDS, 1800);
     }
 
     public function test_sync_option_runs_immediately_even_when_queue_is_database(): void
@@ -224,7 +244,6 @@ class CrearNuevoCicloTest extends TestCase
     public function test_job_switches_worker_to_origin_school_database_clones_and_restores_worker_database(): void
     {
         $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
-        // Simulate a long-running worker currently connected to default sgn2026
         $this->fakeDb->connection('mysql');
 
         Process::fake(fn () => Process::result(output: '', exitCode: 0));
@@ -232,14 +251,11 @@ class CrearNuevoCicloTest extends TestCase
         $job = new CrearNuevoCicloJob('2027', 'sgn2025', 'mysql', 42);
         $service = new CrearNuevoCicloService(new SchoolDatabaseManager);
 
-        $middleware = $job->middleware();
-        $this->assertCount(1, $middleware);
-
-        $middleware[0]->handle($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
+        $this->assertCount(2, $job->middleware());
+        $this->runJobThroughMiddleware($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
             $queuedJob->handle($service);
         });
 
-        // Must have dumped from sgn2025 (the job's school database), not the worker's default sgn2026
         Process::assertRan(function (PendingProcess $process): bool {
             return is_array($process->command)
                 && $process->command[0] === 'mysqldump'
@@ -254,12 +270,34 @@ class CrearNuevoCicloTest extends TestCase
                 && ($process->environment['MYSQL_PWD'] ?? null) === 'p@ss%"word$1';
         });
 
-        // Worker MUST be restored back to sgn2026 after job completes
         $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
         $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
     }
 
-    public function test_job_throws_domain_exception_scrubs_password_and_restores_worker_db_on_failure(): void
+    public function test_without_school_cycle_overlapping_skips_duplicate_concurrent_year_execution(): void
+    {
+        $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
+        Process::fake();
+
+        $lock = Cache::store('array')->lock('school-cycle-overlap:2027', 60);
+        $this->assertTrue($lock->get());
+
+        try {
+            $job = new CrearNuevoCicloJob('2027', 'sgn2025', 'mysql', 42);
+            $service = new CrearNuevoCicloService(new SchoolDatabaseManager);
+
+            $this->runJobThroughMiddleware($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
+                $queuedJob->handle($service);
+            });
+
+            Process::assertNothingRan();
+            $this->assertEmpty($this->fakeDb->statements);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    public function test_job_throws_domain_exception_scrubs_password_restores_worker_db_and_logs_failed(): void
     {
         $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
         $this->fakeDb->connection('mysql');
@@ -284,30 +322,37 @@ class CrearNuevoCicloTest extends TestCase
         $job = new CrearNuevoCicloJob('2027', 'sgn2025', 'mysql', 7);
         $service = new CrearNuevoCicloService(new SchoolDatabaseManager);
 
-        $caught = false;
+        $caughtException = null;
         try {
-            $job->middleware()[0]->handle($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
+            $this->runJobThroughMiddleware($job, static function (CrearNuevoCicloJob $queuedJob) use ($service): void {
                 $queuedJob->handle($service);
             });
-        } catch (DomainException) {
-            $caught = true;
+        } catch (DomainException $e) {
+            $caughtException = $e;
         }
 
-        $this->assertTrue($caught);
+        $this->assertInstanceOf(DomainException::class, $caughtException);
+        $job->failed($caughtException);
+
         $this->assertContains('DROP DATABASE `sgn2027`', $this->fakeDb->statements);
         $this->assertSame('sgn2026', Config::get('database.connections.mysql.database'));
         $this->assertSame('sgn2026', $this->fakeDb->connection('mysql')->getDatabaseName());
 
-        $serializedLogs = json_encode($loggedContexts);
-        $this->assertStringNotContainsString('p@ss%"word$1', (string) $serializedLogs);
-        $this->assertStringContainsString('[REDACTED]', (string) $serializedLogs);
+        $serializedLogs = (string) json_encode($loggedContexts);
+        $this->assertStringNotContainsString('p@ss%"word$1', $serializedLogs);
+        $this->assertStringContainsString('[REDACTED]', $serializedLogs);
+        $this->assertStringContainsString('CrearNuevoCicloJob failed permanently', $serializedLogs);
     }
 
-    public function test_dispatch_from_non_default_school_year_routes_database_queue_to_default_schema(): void
+    public function test_dispatch_from_non_default_school_year_routes_database_queue_without_purging_spatie_or_switching_to_missing_fallback(): void
     {
         $this->fakeDb->existingSchemas = ['sgn2026', 'sgn2025'];
         Config::set('queue.default', 'database');
-        Config::set('queue.connections.database.connection', null);
+        Config::set('queue.connections.database_long.connection', null);
+
+        $registrar = app(PermissionRegistrar::class);
+        $globalKey = $registrar->cacheKey;
+        Cache::store('array')->put($globalKey, ['sentinel' => 'sgn2026'], 300);
 
         $manager = new SchoolDatabaseManager;
         $this->fakeDb->connection('mysql');
@@ -317,10 +362,33 @@ class CrearNuevoCicloTest extends TestCase
         $dbDuringDispatch = null;
         $manager->dispatchOnQueueDatabase(function () use (&$dbDuringDispatch): void {
             $dbDuringDispatch = Config::get('database.connections.mysql.database');
-        }, 'mysql');
+        }, 'mysql', 'database_long');
 
         $this->assertSame('sgn2026', $dbDuringDispatch);
         $this->assertSame('sgn2025', Config::get('database.connections.mysql.database'));
+        // Global Spatie cache entry MUST remain untouched during queue dispatch
+        $this->assertSame(['sentinel' => 'sgn2026'], Cache::store('array')->get($globalKey));
+
+        // When default_school_database and default_school_url are unset, stay safely on current DB instead of failing on speculative sgn(Y+1)
+        Config::set('database.default_school_database', null);
+        Config::set('database.default_school_url', null);
+
+        $dbDuringFallbackDispatch = null;
+        $manager->dispatchOnQueueDatabase(function () use (&$dbDuringFallbackDispatch): void {
+            $dbDuringFallbackDispatch = Config::get('database.connections.mysql.database');
+        }, 'mysql', 'database_long');
+
+        $this->assertSame('sgn2025', $dbDuringFallbackDispatch);
+    }
+
+    private function runJobThroughMiddleware(object $job, callable $handler): void
+    {
+        (new Pipeline($this->app))
+            ->send($job)
+            ->through($job->middleware())
+            ->then(static function (object $passedJob) use ($handler): void {
+                $handler($passedJob);
+            });
     }
 }
 
