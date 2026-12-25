@@ -3,52 +3,52 @@
 namespace App\Http\Controllers\estudiantes;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Auth;
-use App\Services\getUserDataService;
-use App\Models\Materia;
-use App\Models\NotaFinalMateria;
-use App\Models\NotaFinalCompetencia;
-use App\Models\Periodo;
-use Illuminate\Support\Facades\DB;
 use App\Models\ComentarioEstudiantePeriodo;
+use App\Models\Periodo;
+use App\Services\getUserDataService;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Auth;
+
 class boletinesController extends Controller
 {
     //
     public $estudianteID;
+
     public $user;
+
     public $date;
+
     public function getStudentData()
     {
         $user = new getUserDataService;
         $user = $user->getUserDataFromID($this->estudianteID);
+
         return $user;
     }
 
     public function getDate()
     {
         $date = date('d F Y');
+
         return $date;
     }
 
     public function getPeriodo()
     {
         $periodo = Periodo::where('fecha_fin', '>', now())
-        ->first();
+            ->first();
         $schoolYear = session()->get('school_year');
-        if($schoolYear < date("Y")){
+        if ($schoolYear < date('Y')) {
             $periodo->id = 4;
-        }else if(date("n") >= "11"){
+        } elseif (date('n') >= '11') {
             $periodo->id += 0;
-        }
-        else if(date("n") <= "4"){
+        } elseif (date('n') <= '4') {
             $periodo->id = 1;
-        }
-        else{
+        } else {
             $periodo->id -= 1;
         }
 
-        switch (true){
+        switch (true) {
             case $periodo->id == 1:
                 return ['id' => 1, 'nombre' => 'I'];
             case $periodo->id == 2:
@@ -64,29 +64,27 @@ class boletinesController extends Controller
 
     private function getComments($periodo)
     {
-        $DByear = session()->get('school_year');
-        $comentariosDB = DB::table('information_schema.tables')
-        ->where('table_schema', 'sgn'.$DByear)
-        ->where('table_name', 'comentarios_estudiante_periodo')
-        ->first();
-        if($comentariosDB){
-            $comentarios = ComentarioEstudiantePeriodo::select('comentario')
-            ->where('estudiante_id', $this->estudianteID)
-            ->where('periodo_id', $periodo)
-            ->first();
-            return $comentarios;
-        }else{
-            return null;
+        try {
+            return ComentarioEstudiantePeriodo::select('comentario')
+                ->where('estudiante_id', $this->estudianteID)
+                ->where('periodo_id', $periodo)
+                ->first();
+        } catch (QueryException $e) {
+            if ($e->getCode() === '42S02') {
+                return null;
+            }
+
+            throw $e;
         }
     }
 
     public function render($estudianteID = null)
     {
         $usuarioActual = Auth::user();
-        if($estudianteID == null){
+        if ($estudianteID == null) {
             $estudianteID = $usuarioActual->id;
         }
-        if($estudianteID != $usuarioActual->id && !$usuarioActual->hasRole(['administrador', 'profesor', 'Super-Admin'])){
+        if ($estudianteID != $usuarioActual->id && ! $usuarioActual->hasRole(['administrador', 'profesor', 'Super-Admin'])) {
             return redirect()->route('dashboard-estudiantes');
         }
         $this->estudianteID = $estudianteID;
@@ -94,12 +92,13 @@ class boletinesController extends Controller
         $date = $this->getDate();
         $periodo = $this->getPeriodo();
         $comentario = $this->getComments($periodo['id']);
+
         return view('pages.estudiantes.boletines', [
             'user' => $user,
             'date' => $date,
             'estudianteID' => $estudianteID,
             'periodo' => $periodo['nombre'],
             'comentario' => $comentario,
-            ]);
+        ]);
     }
 }
