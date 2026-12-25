@@ -79,11 +79,16 @@ class MostrarContratosController extends Controller
         ]);
     }
 
-    private function validatePermission($estudianteId){
+    private function validatePermission($estudianteId)
+    {
         $usuarioActual = Auth::user();
-        if(!$usuarioActual->hasRole(['administrador', 'profesor', 'Super-Admin']) && $usuarioActual->id != $estudianteId){
-            abort(404, "Archivo no encontrado");
+        if (! $usuarioActual) {
+            abort(401, 'No autenticado');
         }
+        if (! $usuarioActual->hasRole(['administrador', 'profesor', 'Super-Admin']) && (int) $usuarioActual->id !== (int) $estudianteId) {
+            abort(404, 'Archivo no encontrado');
+        }
+
         return true;
     }
     

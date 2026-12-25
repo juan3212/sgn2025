@@ -11,6 +11,7 @@ use App\Models\NotaFinalCompetencia;
 use App\Models\NotaRecuperacion;
 use App\Models\Periodo;
 use App\Models\Usuario;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use App\Services\getUserDataService;
 use App\Exports\FacturacionExport;
@@ -80,9 +81,18 @@ class informesController extends Controller
             ->get();
 
         // 3. Obtener TODAS las materias que coincidan con el filtro
+        $user = Auth::user();
+        if (! $user && ! app()->runningInConsole()) {
+            abort(401, 'No autenticado');
+        }
+        $restrictToTeacher = $user && ! $user->hasRole(['Super-Admin', 'administrador']) && ! $user->can('administracion general');
+
         $materiasColeccion = Materia::select('materias.id', 'base_materia.nombre_materia', 'materias.grado_id', 'materias.grupo_id')
             ->join('base_materia', 'base_materia.id', '=', 'materias.materia_id')
-            ->where(function ($query) {
+            ->where(function ($query) use ($restrictToTeacher, $user) {
+                if ($restrictToTeacher) {
+                    $query->where('materias.profesor_id', $user->id);
+                }
                 if ($this->grado) {
                     $query->where('materias.grado_id', $this->grado);
                 }

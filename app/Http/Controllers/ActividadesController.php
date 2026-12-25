@@ -21,7 +21,6 @@ class ActividadesController extends Controller
     public function __construct()
     {
         $this->calcularNotasService = new CalcularNotasService();
-        $this->getUserData();
     }
 
     public function getMateria($materia_id)
@@ -48,6 +47,9 @@ class ActividadesController extends Controller
     public function  getUserData()
     {
         $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
         $this->user = $user; // Almacenar el objeto usuario para usos potenciales
         $this->isAdmin = $user->hasRole('Super-Admin');
         $this->isTeacher = $user->hasRole('profesor');
@@ -56,6 +58,7 @@ class ActividadesController extends Controller
 
     public function data($materia, $periodo, $competencia)
     {
+        $this->getUserData();
         if (!$materia || !$periodo || !$competencia) {
             return response()->json(['error' => 'Los parámetros materia_id, competencia_id y periodo_id son obligatorios'], 400);
         }

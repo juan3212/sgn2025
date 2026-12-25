@@ -7,7 +7,9 @@
             <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
             <link  href="//cdn.datatables.net/2.2.2/css/dataTables.dataTables.min.css" rel="stylesheet">
 
+           @can('administrar usuarios')
            <x-botones-header :createRoute="'create-user'"/>
+           @endcan
 
         </div>
 
@@ -51,9 +53,11 @@
                 </div>
                 </div>
                 <div class="w-full sm:w-auto flex gap-2">
+                    @can('administrar usuarios')
                     <button type="button" id="exportar" class="flex-1 sm:flex-none bg-blue-500 hover:bg-blue-600 text-white font-semibold py-2 px-4 rounded-md transition duration-200">
                         Exportar a Excel
                     </button>
+                    @endcan
                     <button type="button" id="buscar" class="flex-1 sm:flex-none bg-green-500 hover:bg-green-600 text-white font-semibold py-2 px-4 rounded-md transition duration-200">
                         Buscar
                     </button>

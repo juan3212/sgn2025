@@ -40,7 +40,7 @@ Route::get("usuarios", [
     App\Http\Controllers\UsuariosController::class,
     "render",
 ])
-    ->middleware(["auth", "permission:administrar usuarios", "permission:ver usuarios"])
+    ->middleware(["auth", "permission:administrar usuarios|ver usuarios"])
     ->name("usuarios");
 
 Route::get("competencias", [
@@ -93,7 +93,7 @@ Route::get("usuarios/data", [
     App\Http\Controllers\UsuariosController::class,
     "userData",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar usuarios|ver usuarios"])
     ->name("user.data");
 
 #materias
@@ -101,7 +101,7 @@ Route::get("materias/data", [
     App\Http\Controllers\MateriasController::class,
     "data",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "paymentStatus", "permission:administrar materias|ver materias|ver notas"])
     ->name("materias.data");
 
 #competencias
@@ -109,7 +109,7 @@ Route::get("competencias/data", [
     App\Http\Controllers\CompetenciasController::class,
     "data",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "verified", "permission:administrar competencias"])
     ->name("competencias.data");
 
 #competencias de materia
@@ -125,7 +125,7 @@ Route::get("notas-estudiantes", [
     App\Http\Controllers\profesores\NotasEstudiantes::class,
     "dataOfEstudiante",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar notas"])
     ->name("notas-estudiantes");
 
 #notas completas por materia y periodo para profesores
@@ -133,12 +133,24 @@ Route::get("calificaciones/{materia_id}/{periodo_id}", function (
     $materia_id,
     $periodo_id,
 ) {
+    $usuario = request()->user();
+    if (!$usuario) {
+        abort(401, "No autenticado");
+    }
+    $materia = App\Models\Materia::find($materia_id);
+    if (!$materia) {
+        abort(404, "Materia no encontrada");
+    }
+    if (!$usuario->hasRole(["Super-Admin", "administrador"]) && (int) $materia->profesor_id !== (int) $usuario->id) {
+        abort(403, "No autorizado para acceder a las calificaciones de esta materia");
+    }
+
     return view("pages.profesores.administrar-notas", [
         "materiaId" => $materia_id,
         "periodoId" => $periodo_id,
     ]);
 })
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar notas"])
     ->name("calificaciones");
 
 #actividades
@@ -146,14 +158,14 @@ Route::get("actividades/data", [
     App\Http\Controllers\ActividadesController::class,
     "data",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar actividades|ver materias|ver notas"])
     ->name("actividades.data");
 #notas
 Route::get("notas/{actividad_id}", [
     App\Http\Controllers\NotasController::class,
     "render",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar notas"])
     ->name("notas.data");
 
 #notas actividades
@@ -161,7 +173,7 @@ Route::get("notas-actividades/{materia_id}/{competencia_id}", [
     App\Http\Controllers\notasActividadesController::class,
     "render",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar notas"])
     ->name("notas-actividades");
 
 #periodos
@@ -169,7 +181,7 @@ Route::get("periodos/data", [
     App\Http\Controllers\PeriodosController::class,
     "getPeriodos",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "permission:administrar periodos"])
     ->name("periodos.data");
 
 #guardar notas
@@ -197,7 +209,7 @@ Route::get("edit-user/{userId?}", function ($userId = null) {
         "formTitle" => "Editar usuarios",
         "params" => ["usuarioId" => $userId],
     ]);
-});
+})->middleware(["auth", "permission:administrar usuarios"]);
 
 #edit competencias
 Route::get("tablaCompetenciasEdit/{id}", [
@@ -291,15 +303,20 @@ Route::post("generic-delete", [
     App\Http\Controllers\DeleteController::class,
     "delete",
 ])
-    ->middleware(["auth", "permission:administrar materias"])
+    ->middleware(["auth", "permission:administrar materias|administrar usuarios|administrar competencias|administrar actividades|administrar grados|administrar roles|administrar permisos"])
     ->name("generic-delete");
 
 Route::post("bulk-delete", [
     App\Http\Controllers\DeleteController::class,
     "bulkDelete",
 ])
-    ->middleware(["auth", "permission:administrar materias"])
+    ->middleware(["auth", "permission:administrar materias|administrar usuarios|administrar competencias|administrar actividades|administrar grados"])
     ->name("bulk-delete");
+
+#rutas Prueba
+Route::view("prueba", "pruebas")
+    ->middleware(["auth", "role:Super-Admin"])
+    ->name("prueba");
 
 # Dashboard Administrador
 Route::view("dashboard-administrador", "pages.administrador.dashboard")
@@ -311,14 +328,14 @@ Route::get("gestion-roles/data", [
     App\Http\Controllers\administrador\RolesyPermisosController::class,
     "rolesTable",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar roles"])
     ->name("gestion-roles.data");
 
 Route::get("gestion-permisos/data", [
     App\Http\Controllers\administrador\RolesyPermisosController::class,
     "permissionTable",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar roles|administrar permisos"])
     ->name("gestion-permisos.data");
 
 Route::view("gestion-roles", "pages.administrador.gestion-roles")
@@ -326,7 +343,7 @@ Route::view("gestion-roles", "pages.administrador.gestion-roles")
     ->name("gestion-roles");
 
 Route::view("gestion-permisos", "pages.administrador.gestion-permisos")
-    ->middleware(["auth", "permission:administrar roles"])
+    ->middleware(["auth", "permission:administrar roles|administrar permisos"])
     ->name("gestion-permisos");
 
 Route::get("create-role/{role?}", function ($role = null) {
@@ -349,7 +366,7 @@ Route::get("gestion-pagos/data", [
     App\Http\Controllers\administrador\GestionPagosController::class,
     "data",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar pagos"])
     ->name("gestion-pagos.data");
 
 Route::post("gestion-pagos/change-state/{id}/{tipo}", [
@@ -367,14 +384,14 @@ Route::get("tabla-prueba/{materia}/{periodo}/{competencia}", [
     App\Http\Controllers\ActividadesController::class,
     "data",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar actividades|ver materias|ver notas"])
     ->name("tabla-prueba");
 
 Route::get("tabla-notas", [
     App\Http\Controllers\NotasController::class,
     "table",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar notas"])
     ->name("tabla-notas");
 
 # rutas para importacion de usuarios
@@ -427,7 +444,7 @@ Route::get(
         "generarInforme",
     ],
 )
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar materias|administracion general"])
     ->name("informes.generarInforme");
 
 Route::get(
@@ -437,31 +454,32 @@ Route::get(
         "exportarInforme",
     ],
 )
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar materias|administracion general"])
     ->name("informes.exportar");
 
 Route::get("informes/facturacion-electronica/export", [
     App\Http\Controllers\administrador\informesController::class,
     "exportarFacturacion",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar facturacion"])
     ->name("informes.facturacion-electronica.export");
 
 Route::get("informes/facturacion-electronica", [
     App\Http\Controllers\administrador\informesController::class,
     "informeFacturacionElectronica",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar facturacion"])
     ->name("informes.facturacion-electronica");
 
-Route::view("informes/facturacion-electronica/data", [
+Route::view(
+    "informes/facturacion-electronica/data",
     "pages.administrador.informe-facturacion-electronica",
-])
-    ->middleware(["auth"])
+)
+    ->middleware(["auth", "permission:administrar facturacion"])
     ->name("informes.facturacion-electronica.data");
 
 Route::view("informes", "pages.administrador.informe")
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar materias|administracion general"])
     ->name("informes");
 
 Route::view(
@@ -473,10 +491,11 @@ Route::view(
 
 Route::get("matricula/{estudianteId?}", function ($estudianteId = null) {
     $usuario = request()->user();
-    if ($usuario->hasRole("estudiante")) {
+    if (!$usuario) {
+        abort(401, "No autenticado");
+    }
+    if (!$usuario->hasRole(["administrador", "Super-Admin"])) {
         $estudianteId = $usuario->id;
-    } else {
-        $estudianteId = $estudianteId;
     }
 
     return view("pages.estudiantes.matriculas", compact("estudianteId"));
@@ -495,12 +514,15 @@ Route::get("certificados/{usuarioId}", [
     App\Http\Controllers\administrador\certificadosController::class,
     "render",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administracion general"])
     ->name("certificados");
 
 Route::get("/documentos/ver/{tipo}/{estudianteId}", [
     App\Http\Controllers\Matriculas\MostrarContratosController::class,
     "mostrar",
-])->name("documentos.ver");
+])
+    ->middleware(["auth"])
+    ->whereNumber("estudianteId")
+    ->name("documentos.ver");
 
 require __DIR__ . "/auth.php";
