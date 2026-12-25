@@ -2,28 +2,38 @@
 
 namespace App\Livewire\Pages\Administrador;
 
-use Livewire\Component;
+use App\Exports\InformeMateriasReprobadasExport;
 use App\Models\Grado;
 use App\Models\Grupo;
 use App\Models\Materia;
 use App\Models\Periodo;
-use App\Http\Controllers\administrador\informesController;
-use App\Exports\InformeMateriasReprobadasExport;
-use Maatwebsite\Excel\Facades\Excel;
+use App\Services\InformeNotasService;
+use Livewire\Component;
 use Maatwebsite\Excel\Excel as ExcelWriter;
+use Maatwebsite\Excel\Facades\Excel;
 
 class InformeMaterias extends Component
 {
     public $grados = [];
+
     public $gradoSelected = '';
+
     public $grupos = [];
+
     public $grupoSelected = '';
+
     public $materias = [];
+
     public $materiaSelected = '';
+
     public $informe = [];
+
     public $periodos = [];
+
     public $periodoSelected = '';
+
     public $incluirPeriodoActual = '1';
+
     public $informeMessage = 'Haga clic en "Generar Informe" para consultar todos los estudiantes o aplique los filtros deseados.';
 
     public function mount()
@@ -48,10 +58,10 @@ class InformeMaterias extends Component
     public function getMaterias($grado = null)
     {
         $query = Materia::select('base_materia.id as id', 'base_materia.nombre_materia as nombre')
-            ->join("base_materia", "base_materia.id", "=", "materias.materia_id");
+            ->join('base_materia', 'base_materia.id', '=', 'materias.materia_id');
 
         if ($grado) {
-            $query->where("materias.grado_id", $grado);
+            $query->where('materias.grado_id', $grado);
         }
 
         $this->materias = $query->distinct()
@@ -61,8 +71,7 @@ class InformeMaterias extends Component
 
     public function getInforme()
     {
-        $informeController = new informesController();
-        $this->informe = $informeController->generarInforme(
+        $this->informe = app(InformeNotasService::class)->generarInforme(
             $this->gradoSelected ?: null,
             $this->grupoSelected ?: null,
             $this->materiaSelected ?: null,
@@ -82,6 +91,7 @@ class InformeMaterias extends Component
 
         if (empty($this->informe)) {
             $this->informeMessage = 'No hay información disponible para exportar con los filtros seleccionados.';
+
             return null;
         }
 

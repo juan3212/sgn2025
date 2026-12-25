@@ -2,7 +2,6 @@
 
 namespace App\Services;
 
-use App\Http\Controllers\notasActividadesController;
 use App\Models\Actividad;
 use App\Models\Materia;
 use App\Models\Nota;
@@ -14,6 +13,8 @@ use Illuminate\Support\Facades\DB;
 
 class CambiarGradoUsuarioService
 {
+    private const UPSERT_CHUNK_SIZE = 500;
+
     public function __construct()
     {
         //
@@ -303,7 +304,7 @@ class CambiarGradoUsuarioService
                     foreach ($competencias as $index => $cOld) {
                         $cNew = $competenciasNew[$index];
                         $actividades = $materia->actividades->where('competencia_id', $cOld['id']);
-                        $actividadesNew = $materiaNew->actividades->where('competencia_id', $cNew['id']);
+                        $actividadesNew = $materiaNew->actividades->where('competencia_id', $cNew['id'])->values();
                         $sameActividades = count($actividades) == count($actividadesNew);
 
                         if ($sameActividades) {
@@ -317,10 +318,7 @@ class CambiarGradoUsuarioService
                                 return $notaObject;
                             }, $notas, array_keys($notas));
                             if ($notas) {
-                                $notasOb = ['notas' => $notasPush];
-                                $notasOb = new \Illuminate\Http\Request($notasOb);
-                                $notasController = new notasActividadesController;
-                                $notasController->saveNotasActividades($notasOb);
+                                $this->guardarNotasPromovidas($notasPush);
                             }
                         }
                     }
@@ -330,6 +328,49 @@ class CambiarGradoUsuarioService
         });
 
         $this->changeGrade($usuarioId, $nuevoGrado, $nuevoCurso);
+    }
+
+    /**
+     * Persiste en lote las notas migradas y recalcula notas finales sin depender de controladores HTTP.
+     *
+     * @param  array<int, array{estudiante_id: int|string, actividad_id: int|string, valor: int|float|string}>  $notas
+     */
+    private function guardarNotasPromovidas(array $notas): void
+    {
+        $notasPorClave = [];
+        foreach ($notas as $nota) {
+            $estudianteId = (int) $nota['estudiante_id'];
+            $actividadId = (int) $nota['actividad_id'];
+            $key = "{$estudianteId}:{$actividadId}";
+
+            $notasPorClave[$key] = [
+                'estudiante_id' => $estudianteId,
+                'actividad_id' => $actividadId,
+                'valor' => $nota['valor'],
+            ];
+        }
+
+        $notasRows = array_values($notasPorClave);
+        if ($notasRows === []) {
+            return;
+        }
+
+        usort($notasRows, static function (array $a, array $b): int {
+            return ($a['estudiante_id'] <=> $b['estudiante_id'])
+                ?: ($a['actividad_id'] <=> $b['actividad_id']);
+        });
+
+        DB::transaction(function () use ($notasRows): void {
+            foreach (array_chunk($notasRows, self::UPSERT_CHUNK_SIZE) as $chunk) {
+                DB::table('notas')->upsert(
+                    $chunk,
+                    ['estudiante_id', 'actividad_id'],
+                    ['valor'],
+                );
+            }
+
+            NotaFinalService::updateNotasFinalesBatch($notasRows);
+        });
     }
 
     private function changeGrade($usuarioId, $nuevoGrado, $nuevoCurso)

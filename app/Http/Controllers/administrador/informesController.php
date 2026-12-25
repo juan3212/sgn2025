@@ -6,18 +6,30 @@ use App\Exports\FacturacionExport;
 use App\Exports\InformeMateriasReprobadasExport;
 use App\Http\Controllers\Controller;
 use App\Services\ExportDataService;
+use App\Services\InformeNotasService;
 use Illuminate\Http\Request;
 use Maatwebsite\Excel\Facades\Excel;
 
 class informesController extends Controller
 {
-    //
     public $grado;
+
     public $grupo;
+
     public $materia;
+
     public $periodoId;
+
     public $tipoInformeAllowed = ['reprobados', 'materias'];
-    public $materiasParaInforme = 1; //cantidad de materias perdidas con las que reprueba o genera informe
+
+    public $materiasParaInforme = 1; // cantidad de materias perdidas con las que reprueba o genera informe
+
+    private ?InformeNotasService $informeNotasService;
+
+    public function __construct(?InformeNotasService $informeNotasService = null)
+    {
+        $this->informeNotasService = $informeNotasService;
+    }
 
     public function generarInforme($grado = null, $grupo = null, $materia = null, $periodoId = null, $tipoInforme = 'reprobados', $incluirPeriodoActual = true)
     {
@@ -25,12 +37,9 @@ class informesController extends Controller
         $this->grupo = $grupo;
         $this->materia = $materia;
         $this->periodoId = $periodoId;
+        $this->materiasParaInforme = $tipoInforme == 'reprobados' ? 3 : 1;
 
-        if ($tipoInforme == 'reprobados') {
-            $this->materiasParaInforme = 3;
-        }
-
-        return app(ExportDataService::class)->generarInformeMaterias(
+        return ($this->informeNotasService ?? app(InformeNotasService::class))->generarInforme(
             $grado,
             $grupo,
             $materia,
@@ -40,8 +49,10 @@ class informesController extends Controller
         );
     }
 
-    public function informeFacturacionElectronica(){
+    public function informeFacturacionElectronica()
+    {
         $resultados = $this->getFacturacionQuery()->get();
+
         return datatables()->of($resultados)->make(true);
     }
 
@@ -53,6 +64,7 @@ class informesController extends Controller
     public function exportarFacturacion()
     {
         $query = $this->getFacturacionQuery();
+
         return Excel::download(new FacturacionExport($query), 'facturacion_electronica.xlsx');
     }
 
