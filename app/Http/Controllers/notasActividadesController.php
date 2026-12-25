@@ -46,27 +46,38 @@ class notasActividadesController extends Controller
             ->where("model_has_roles.role_id", 2)
             ->get();
 
+        $estudianteIds = $estudiantes->pluck('id')->unique()->values()->all();
+        $actividadIds = $actividades->pluck('id')->unique()->values()->all();
+
+        $notas = ($estudianteIds !== [] && $actividadIds !== [])
+            ? Nota::select('estudiante_id', 'actividad_id', 'valor', 'observacion')
+                ->whereIn('estudiante_id', $estudianteIds)
+                ->whereIn('actividad_id', $actividadIds)
+                ->orderBy('id', 'asc')
+                ->get()
+                ->unique(fn ($nota) => $nota->estudiante_id.'-'.$nota->actividad_id)
+                ->keyBy(fn ($nota) => $nota->estudiante_id.'-'.$nota->actividad_id)
+            : collect();
+
         $resultados = collect();
         foreach ($estudiantes as $estudiante) {
             $actividadesEstudiante = collect();
             foreach ($actividades as $actividad) {
-                $nota = Nota::where("estudiante_id", $estudiante->id)
-                    ->where("actividad_id", $actividad->id)
-                    ->first();
+                $nota = $notas->get($estudiante->id.'-'.$actividad->id);
                 $actividadesEstudiante->push([
-                    "actividad_id" => $actividad->id,
-                    "actividad" => $actividad->nombre,
-                    "valor" => $nota->valor ?? 0,
-                    "comment" => $nota->observacion ?? null
+                    'actividad_id' => $actividad->id,
+                    'actividad' => $actividad->nombre,
+                    'valor' => $nota->valor ?? 0,
+                    'comment' => $nota->observacion ?? null,
                 ]);
             }
-            $promedio = $actividadesEstudiante->avg("valor");
+            $promedio = $actividadesEstudiante->avg('valor');
             $resultados->push([
-                "estudiante_id" => $estudiante->id,
-                "nombre" => $estudiante->nombre,
-                "apellido" => $estudiante->apellido,
-                "actividades" => $actividadesEstudiante,
-                "promedio" => round($promedio, 2),
+                'estudiante_id' => $estudiante->id,
+                'nombre' => $estudiante->nombre,
+                'apellido' => $estudiante->apellido,
+                'actividades' => $actividadesEstudiante,
+                'promedio' => round($promedio ?? 0, 2),
             ]);
         }
 
