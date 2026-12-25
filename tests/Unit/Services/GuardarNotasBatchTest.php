@@ -12,7 +12,6 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
-use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
 
 /**
@@ -34,13 +33,12 @@ class GuardarNotasBatchTest extends TestCase
     {
         if ($roleName !== null) {
             $roleId = DB::table('roles')->where('name', $roleName)->value('id');
-            if ($roleId !== null) {
-                DB::table('model_has_roles')->insertOrIgnore([
-                    'role_id' => $roleId,
-                    'model_type' => Usuario::class,
-                    'model_id' => $usuarioId,
-                ]);
-            }
+            $this->assertNotNull($roleId, "Rol no encontrado en BD: {$roleName}");
+            DB::table('model_has_roles')->insertOrIgnore([
+                'role_id' => $roleId,
+                'model_type' => Usuario::class,
+                'model_id' => $usuarioId,
+            ]);
         }
 
         $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->findOrFail($usuarioId);
@@ -610,67 +608,71 @@ class GuardarNotasBatchTest extends TestCase
         $notasCtrl = new NotasController;
         $actCtrl = new notasActividadesController;
 
-        // 1. Sin autenticar -> 401
+        // 1. Sin autenticar -> JSON 401 consistente en ambos controladores
         Auth::logout();
-        try {
-            $notasCtrl->save(new Request(['actividad_id' => $actId, 'notas' => [['id' => $estDelGrupo, 'valor' => 4.0]]]));
-            $this->fail('Se esperaba 401 en NotasController::save sin usuario autenticado.');
-        } catch (HttpException $e) {
-            $this->assertSame(401, $e->getStatusCode());
-        }
-        try {
-            $actCtrl->saveNotasActividades(new Request(['notas' => [['estudiante_id' => $estDelGrupo, 'actividad_id' => $actId, 'valor' => 4.0, 'observacion' => null]]]));
-            $this->fail('Se esperaba 401 en saveNotasActividades sin usuario autenticado.');
-        } catch (HttpException $e) {
-            $this->assertSame(401, $e->getStatusCode());
-        }
+        $unauthNotas = $notasCtrl->save(new Request(['actividad_id' => $actId, 'notas' => [['id' => $estDelGrupo, 'valor' => 4.0]]]));
+        $this->assertSame(401, $unauthNotas->getStatusCode());
+        $this->assertFalse($unauthNotas->getData(true)['success']);
+        $this->assertSame('auth', $unauthNotas->getData(true)['error_type']);
 
-        // 2. Profesor ajeno -> 403 en ambos controladores
+        $unauthAct = $actCtrl->saveNotasActividades(new Request(['notas' => [['estudiante_id' => $estDelGrupo, 'actividad_id' => $actId, 'valor' => 4.0, 'observacion' => null]]]));
+        $this->assertSame(401, $unauthAct->getStatusCode());
+        $this->assertFalse($unauthAct->getData(true)['success']);
+        $this->assertSame('auth', $unauthAct->getData(true)['error_type']);
+
+        // 2. Profesor ajeno -> JSON 403 en ambos controladores
         $this->actingAsUsuario($profesorAjeno, 'profesor');
-        try {
-            $notasCtrl->save(new Request(['actividad_id' => $actId, 'notas' => [['id' => $estDelGrupo, 'valor' => 4.0]]]));
-            $this->fail('Se esperaba 403 para profesor ajeno en NotasController::save.');
-        } catch (HttpException $e) {
-            $this->assertSame(403, $e->getStatusCode());
-        }
-        try {
-            $actCtrl->saveNotasActividades(new Request(['notas' => [['estudiante_id' => $estDelGrupo, 'actividad_id' => $actId, 'valor' => 4.0, 'observacion' => null]]]));
-            $this->fail('Se esperaba 403 para profesor ajeno en saveNotasActividades.');
-        } catch (HttpException $e) {
-            $this->assertSame(403, $e->getStatusCode());
-        }
+        $ajenoNotas = $notasCtrl->save(new Request(['actividad_id' => $actId, 'notas' => [['id' => $estDelGrupo, 'valor' => 4.0]]]));
+        $this->assertSame(403, $ajenoNotas->getStatusCode());
+        $this->assertFalse($ajenoNotas->getData(true)['success']);
+        $this->assertSame('auth', $ajenoNotas->getData(true)['error_type']);
 
-        // 3. Profesor dueño pero estudiante fuera del grado/grupo -> 403 en ambos
+        $ajenoAct = $actCtrl->saveNotasActividades(new Request(['notas' => [['estudiante_id' => $estDelGrupo, 'actividad_id' => $actId, 'valor' => 4.0, 'observacion' => null]]]));
+        $this->assertSame(403, $ajenoAct->getStatusCode());
+        $this->assertFalse($ajenoAct->getData(true)['success']);
+        $this->assertSame('auth', $ajenoAct->getData(true)['error_type']);
+
+        // 3. Rol finanzas (no administrativo académico) -> JSON 403
+        $finanzasId = $this->createUsuario('fin', 'Auth');
+        $this->actingAsUsuario($finanzasId, 'finanzas');
+        $finResp = $actCtrl->saveNotasActividades(new Request(['notas' => [['estudiante_id' => $estDelGrupo, 'actividad_id' => $actId, 'valor' => 4.0, 'observacion' => null]]]));
+        $this->assertSame(403, $finResp->getStatusCode());
+        $this->assertSame('auth', $finResp->getData(true)['error_type']);
+
+        // 4. Profesor dueño pero estudiante fuera del grado/grupo -> JSON 403 en ambos
         $this->actingAsUsuario($profesorDueno, 'profesor');
-        try {
-            $notasCtrl->save(new Request(['actividad_id' => $actId, 'notas' => [['id' => $estOtroGrupo, 'valor' => 4.0]]]));
-            $this->fail('Se esperaba 403 para estudiante fuera del grupo en NotasController::save.');
-        } catch (HttpException $e) {
-            $this->assertSame(403, $e->getStatusCode());
-        }
-        try {
-            $actCtrl->saveNotasActividades(new Request(['notas' => [['estudiante_id' => $estOtroGrupo, 'actividad_id' => $actId, 'valor' => 4.0, 'observacion' => null]]]));
-            $this->fail('Se esperaba 403 para estudiante fuera del grupo en saveNotasActividades.');
-        } catch (HttpException $e) {
-            $this->assertSame(403, $e->getStatusCode());
-        }
+        $outNotas = $notasCtrl->save(new Request(['actividad_id' => $actId, 'notas' => [['id' => $estOtroGrupo, 'valor' => 4.0]]]));
+        $this->assertSame(403, $outNotas->getStatusCode());
+        $this->assertFalse($outNotas->getData(true)['success']);
+        $this->assertSame('auth', $outNotas->getData(true)['error_type']);
 
-        // 4. Lote con actividad válida + actividad inexistente -> 404 y cero escrituras parciales
+        $outAct = $actCtrl->saveNotasActividades(new Request(['notas' => [['estudiante_id' => $estOtroGrupo, 'actividad_id' => $actId, 'valor' => 4.0, 'observacion' => null]]]));
+        $this->assertSame(403, $outAct->getStatusCode());
+        $this->assertFalse($outAct->getData(true)['success']);
+        $this->assertSame('auth', $outAct->getData(true)['error_type']);
+
+        // 5. Actividad inexistente (y lote mixto válida + inexistente) -> JSON 404 y cero escrituras parciales
         $actividadInexistente = (int) DB::table('actividades')->max('id') + 999999;
-        try {
-            $actCtrl->saveNotasActividades(new Request([
-                'notas' => [
-                    ['estudiante_id' => $estDelGrupo, 'actividad_id' => $actId, 'valor' => 4.5, 'observacion' => null],
-                    ['estudiante_id' => $estDelGrupo, 'actividad_id' => $actividadInexistente, 'valor' => 4.5, 'observacion' => null],
-                ],
-            ]));
-            $this->fail('Se esperaba 404 al incluir actividad inexistente.');
-        } catch (HttpException $e) {
-            $this->assertSame(404, $e->getStatusCode());
-        }
+        $notFoundNotas = $notasCtrl->save(new Request([
+            'actividad_id' => $actividadInexistente,
+            'notas' => [['id' => $estDelGrupo, 'valor' => 4.5]],
+        ]));
+        $this->assertSame(404, $notFoundNotas->getStatusCode());
+        $this->assertFalse($notFoundNotas->getData(true)['success']);
+        $this->assertSame('not_found', $notFoundNotas->getData(true)['error_type']);
+
+        $notFoundAct = $actCtrl->saveNotasActividades(new Request([
+            'notas' => [
+                ['estudiante_id' => $estDelGrupo, 'actividad_id' => $actId, 'valor' => 4.5, 'observacion' => null],
+                ['estudiante_id' => $estDelGrupo, 'actividad_id' => $actividadInexistente, 'valor' => 4.5, 'observacion' => null],
+            ],
+        ]));
+        $this->assertSame(404, $notFoundAct->getStatusCode());
+        $this->assertFalse($notFoundAct->getData(true)['success']);
+        $this->assertSame('not_found', $notFoundAct->getData(true)['error_type']);
         $this->assertDatabaseMissing('notas', ['estudiante_id' => $estDelGrupo, 'actividad_id' => $actId]);
 
-        // 5. Lote mayor a 2000 elementos -> 422 en ambos
+        // 6. Lote mayor a 2000 elementos -> 422 en ambos
         $excedido = array_fill(0, 2001, [
             'estudiante_id' => $estDelGrupo,
             'actividad_id' => $actId,
@@ -683,7 +685,7 @@ class GuardarNotasBatchTest extends TestCase
             'notas' => array_fill(0, 2001, ['id' => $estDelGrupo, 'valor' => 4.0]),
         ]))->getStatusCode());
 
-        // 6. Super-Admin puede guardar sobre cualquier actividad/estudiante válido
+        // 7. Super-Admin puede guardar sobre cualquier actividad/estudiante válido en ambos controladores
         $this->actingAsUsuario($superAdminId, 'Super-Admin');
         $adminResp = $actCtrl->saveNotasActividades(new Request([
             'notas' => [
@@ -691,6 +693,92 @@ class GuardarNotasBatchTest extends TestCase
             ],
         ]));
         $this->assertSame(200, $adminResp->getStatusCode());
+
+        $adminNotasResp = $notasCtrl->save(new Request([
+            'actividad_id' => $actId,
+            'notas' => [['id' => $estOtroGrupo, 'valor' => 4.2]],
+        ]));
+        $this->assertSame(200, $adminNotasResp->getStatusCode());
+
+        // 8. Rol 'administrador' y variante capitalizada 'Administrador' también están autorizados (case-insensitive)
+        $adminRoleId = DB::table('roles')->where('name', 'administrador')->value('id');
+        if ($adminRoleId === null) {
+            $adminRoleId = DB::table('roles')->insertGetId([
+                'name' => 'administrador',
+                'guard_name' => 'web',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+        foreach (['administrador', 'Administrador'] as $idx => $roleAlias) {
+            DB::table('roles')->where('id', $adminRoleId)->update(['name' => $roleAlias]);
+            app(\Spatie\Permission\PermissionRegistrar::class)->forgetCachedPermissions();
+
+            $aliasUserId = $this->createUsuario("admAlias{$idx}", 'Auth');
+            $this->actingAsUsuario($aliasUserId, $roleAlias);
+
+            $aliasRespAct = $actCtrl->saveNotasActividades(new Request([
+                'notas' => [
+                    ['estudiante_id' => $estOtroGrupo, 'actividad_id' => $actId, 'valor' => 4.3, 'observacion' => null],
+                ],
+            ]));
+            $this->assertSame(200, $aliasRespAct->getStatusCode());
+
+            $aliasRespNotas = $notasCtrl->save(new Request([
+                'actividad_id' => $actId,
+                'notas' => [['id' => $estOtroGrupo, 'valor' => 4.4]],
+            ]));
+            $this->assertSame(200, $aliasRespNotas->getStatusCode());
+        }
+    }
+
+    public function test_deduplicacion_con_observacion_seguida_de_item_sin_clave_preserva_observacion_y_actualiza_valor(): void
+    {
+        $profesorId = $this->createUsuario('prof', 'DedupObs');
+        $estId = $this->createUsuario('est', 'DedupObs');
+        $periodoId = $this->createPeriodo();
+        $tipoNotaId = $this->createTipoNota();
+        $materiaId = $this->createMateria($profesorId);
+        $compId = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $compId);
+
+        $act1 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act2 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+
+        $this->enrollEstudianteEnMateria($estId, $materiaId);
+        $this->actingAsUsuario($profesorId, 'profesor');
+
+        // Pre-sembramos act2 con 'NA' para verificar el caso inverso: [sin clave] -> [observacion => null]
+        $this->createNota($estId, $act2, 1.0, 'NA');
+
+        $controller = new notasActividadesController;
+        $resp = $controller->saveNotasActividades(new Request([
+            'notas' => [
+                // Duplicado 1: primero con observacion 'NA', luego sin clave observacion -> conserva 'NA' y actualiza valor a 4.75
+                ['estudiante_id' => $estId, 'actividad_id' => $act1, 'valor' => 1.0, 'observacion' => 'NA'],
+                ['estudiante_id' => $estId, 'actividad_id' => $act1, 'valor' => 4.75],
+                // Duplicado 2: primero sin clave, luego con observacion => null -> limpia 'NA' y actualiza valor a 4.0
+                ['estudiante_id' => $estId, 'actividad_id' => $act2, 'valor' => 2.0],
+                ['estudiante_id' => $estId, 'actividad_id' => $act2, 'valor' => 4.0, 'observacion' => null],
+            ],
+        ]));
+
+        $this->assertSame(200, $resp->getStatusCode());
+
+        $nota1 = DB::table('notas')->where('estudiante_id', $estId)->where('actividad_id', $act1)->first();
+        $this->assertSame('NA', $nota1->observacion);
+        $this->assertEqualsWithDelta(4.75, (float) $nota1->valor, 0.0001);
+
+        $nota2 = DB::table('notas')->where('estudiante_id', $estId)->where('actividad_id', $act2)->first();
+        $this->assertNull($nota2->observacion);
+        $this->assertEqualsWithDelta(4.0, (float) $nota2->valor, 0.0001);
+
+        // Solo act2 cuenta en el promedio (act1 tiene observacion 'NA'): 4.0 * 0.5 = 2.00
+        $this->assertEquals('2.00', DB::table('notas_finales_competencias')
+            ->where('estudiante_id', $estId)
+            ->where('materia_id', $materiaId)
+            ->where('competencia_id', $compId)
+            ->value('nota_final'));
     }
 
     public function test_rollback_atomico_y_ocultamiento_de_detalles_en_produccion(): void

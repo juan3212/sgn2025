@@ -11,6 +11,13 @@ class NotaFinalService
 {
     private const BATCH_CHUNK_SIZE = 500;
 
+    /**
+     * Roles administrativos (en minúsculas) autorizados a guardar notas de cualquier materia/grupo.
+     *
+     * @var array<int, string>
+     */
+    private const ADMIN_ROLES = ['super-admin', 'administrador'];
+
     public $nota;
     public $actividadId;
     public $materiaId;
@@ -270,5 +277,141 @@ class NotaFinalService
                 );
             }
         });
+    }
+
+    /**
+     * Verifica autenticación, existencia de actividades y, para usuarios sin rol administrativo,
+     * titularidad de cada materia y pertenencia de cada estudiante al grado/grupo correspondiente.
+     *
+     * Retorna `null` si está autorizado o un arreglo estructurado con `status`, `message` y `error_type`
+     * para que los controladores respondan en formato JSON consistente.
+     *
+     * @param  mixed  $user
+     * @param  array<int, int>  $actividadIds
+     * @param  array<int, array{estudiante_id: int, actividad_id: int}>  $notasRows
+     * @return array{status: int, message: string, error_type: string}|null
+     */
+    public static function authorizeNotasPayload($user, array $actividadIds, array $notasRows = []): ?array
+    {
+        if (! $user) {
+            return [
+                'status' => 401,
+                'message' => 'No autenticado',
+                'error_type' => 'auth',
+            ];
+        }
+
+        $ids = [];
+        foreach ($actividadIds as $id) {
+            $ids[(int) $id] = true;
+        }
+        foreach ($notasRows as $row) {
+            $ids[(int) $row['actividad_id']] = true;
+        }
+
+        $actividadIdsUnicos = array_keys($ids);
+        if ($actividadIdsUnicos === []) {
+            return null;
+        }
+
+        $actividades = [];
+        foreach (array_chunk($actividadIdsUnicos, self::BATCH_CHUNK_SIZE) as $chunkIds) {
+            $rows = DB::table('actividades')
+                ->join('materias', 'actividades.materia_id', '=', 'materias.id')
+                ->whereIn('actividades.id', $chunkIds)
+                ->select(
+                    'actividades.id',
+                    'materias.profesor_id',
+                    'materias.grado_id',
+                    'materias.grupo_id',
+                )
+                ->get();
+
+            foreach ($rows as $row) {
+                $actividades[(int) $row->id] = $row;
+            }
+        }
+
+        if (count($actividades) !== count($actividadIdsUnicos)) {
+            return [
+                'status' => 404,
+                'message' => 'Actividad no encontrada',
+                'error_type' => 'not_found',
+            ];
+        }
+
+        if (self::isAdminUser($user)) {
+            return null;
+        }
+
+        foreach ($actividades as $actividad) {
+            if ((int) $actividad->profesor_id !== (int) $user->id) {
+                return [
+                    'status' => 403,
+                    'message' => 'No autorizado para modificar notas de estas actividades',
+                    'error_type' => 'auth',
+                ];
+            }
+        }
+
+        if ($notasRows === []) {
+            return null;
+        }
+
+        $estudiantesPorGrupo = [];
+        foreach ($notasRows as $row) {
+            $actividad = $actividades[(int) $row['actividad_id']];
+            $grupoKey = ((int) $actividad->grado_id).':'.((int) $actividad->grupo_id);
+            if (! isset($estudiantesPorGrupo[$grupoKey])) {
+                $estudiantesPorGrupo[$grupoKey] = [
+                    'grado_id' => (int) $actividad->grado_id,
+                    'grupo_id' => (int) $actividad->grupo_id,
+                    'estudiantes' => [],
+                ];
+            }
+            $estudiantesPorGrupo[$grupoKey]['estudiantes'][(int) $row['estudiante_id']] = true;
+        }
+
+        foreach ($estudiantesPorGrupo as $grupo) {
+            $estudianteIds = array_keys($grupo['estudiantes']);
+            $autorizados = 0;
+
+            foreach (array_chunk($estudianteIds, self::BATCH_CHUNK_SIZE) as $chunkIds) {
+                $autorizados += DB::table('usuario_grado')
+                    ->where('grado_id', $grupo['grado_id'])
+                    ->where('grupo_id', $grupo['grupo_id'])
+                    ->whereIn('usuario_id', $chunkIds)
+                    ->distinct()
+                    ->count('usuario_id');
+            }
+
+            if ($autorizados !== count($estudianteIds)) {
+                return [
+                    'status' => 403,
+                    'message' => 'No autorizado para modificar notas de estudiantes fuera de este grupo',
+                    'error_type' => 'auth',
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Comprueba si el usuario posee algún rol administrativo sin sensibilidad a mayúsculas.
+     *
+     * @param  mixed  $user
+     */
+    private static function isAdminUser($user): bool
+    {
+        if (method_exists($user, 'getRoleNames')) {
+            return $user->getRoleNames()
+                ->map(static fn (string $name): string => strtolower($name))
+                ->intersect(self::ADMIN_ROLES)
+                ->isNotEmpty();
+        }
+
+        return method_exists($user, 'hasRole')
+            && $user->hasRole(['Super-Admin', 'administrador']);
     }
 }

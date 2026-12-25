@@ -99,7 +99,14 @@ class NotasController extends Controller
     {
         $user = Auth::user();
         if (! $user) {
-            abort(401, "No autenticado");
+            return response()->json(
+                [
+                    "success" => false,
+                    "message" => "No autenticado",
+                    "error_type" => "auth",
+                ],
+                401,
+            );
         }
 
         if (!$request->has("notas") || !$request->has("actividad_id")) {
@@ -179,11 +186,21 @@ class NotasController extends Controller
                 ?: ($a["actividad_id"] <=> $b["actividad_id"]);
         });
 
-        $this->authorizeSaveActividad(
+        $authError = NotaFinalService::authorizeNotasPayload(
             $user,
-            $actividadId,
-            array_column($notasRows, "estudiante_id"),
+            [$actividadId],
+            $notasRows,
         );
+        if ($authError !== null) {
+            return response()->json(
+                [
+                    "success" => false,
+                    "message" => $authError["message"],
+                    "error_type" => $authError["error_type"],
+                ],
+                $authError["status"],
+            );
+        }
 
         try {
             DB::transaction(function () use ($notasRows): void {
@@ -234,58 +251,6 @@ class NotasController extends Controller
             }
 
             return response()->json($response, 500);
-        }
-    }
-
-    /**
-     * Verifica existencia de la actividad y, para usuarios sin rol administrativo,
-     * titularidad sobre la materia y pertenencia de todos los estudiantes al grado/grupo.
-     *
-     * @param  array<int, int>  $estudianteIds
-     */
-    private function authorizeSaveActividad($user, int $actividadId, array $estudianteIds): void
-    {
-        $actividad = DB::table("actividades")
-            ->join("materias", "actividades.materia_id", "=", "materias.id")
-            ->where("actividades.id", $actividadId)
-            ->select(
-                "actividades.id",
-                "materias.profesor_id",
-                "materias.grado_id",
-                "materias.grupo_id",
-            )
-            ->first();
-
-        if (! $actividad) {
-            abort(404, "Actividad no encontrada");
-        }
-
-        if ($user->hasRole(["Super-Admin", "administrador"])) {
-            return;
-        }
-
-        if ((int) $actividad->profesor_id !== (int) $user->id) {
-            abort(403, "No autorizado para modificar notas de esta actividad");
-        }
-
-        if ($estudianteIds === []) {
-            return;
-        }
-
-        $estudiantesUnicos = array_values(array_unique($estudianteIds));
-        $autorizados = 0;
-
-        foreach (array_chunk($estudiantesUnicos, self::UPSERT_CHUNK_SIZE) as $chunkIds) {
-            $autorizados += DB::table("usuario_grado")
-                ->where("grado_id", $actividad->grado_id)
-                ->where("grupo_id", $actividad->grupo_id)
-                ->whereIn("usuario_id", $chunkIds)
-                ->distinct()
-                ->count("usuario_id");
-        }
-
-        if ($autorizados !== count($estudiantesUnicos)) {
-            abort(403, "No autorizado para modificar notas de estudiantes fuera de este grupo");
         }
     }
 
