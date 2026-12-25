@@ -2,13 +2,14 @@
 
 use App\Livewire\Pages\Estudiantes\Boletin;
 use App\Models\Usuario;
-use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Artisan;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Schema;
 use Livewire\Exceptions\MethodNotFoundException;
 use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Livewire;
+use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 use Spatie\Permission\PermissionRegistrar;
 
@@ -24,136 +25,10 @@ function setupBoletinSqliteSchema(): void
     DB::purge('sqlite');
     DB::reconnect('sqlite');
 
-    $schema = Schema::connection('sqlite');
-
-    $schema->create('grados', function (Blueprint $table) {
-        $table->id();
-        $table->string('grado');
-        $table->timestamps();
-    });
-
-    $schema->create('grupos', function (Blueprint $table) {
-        $table->id();
-        $table->string('grupo');
-        $table->timestamps();
-    });
-
-    $schema->create('usuarios', function (Blueprint $table) {
-        $table->id();
-        $table->string('nombre');
-        $table->string('apellido');
-        $table->string('nuip')->unique();
-        $table->string('correo')->unique();
-        $table->string('password_hash');
-        $table->rememberToken();
-        $table->timestamps();
-    });
-
-    $schema->create('usuario_retirado', function (Blueprint $table) {
-        $table->id();
-        $table->unsignedBigInteger('usuario_id');
-        $table->string('motivo_retiro')->nullable();
-        $table->timestamps();
-    });
-
-    $schema->create('usuario_grado', function (Blueprint $table) {
-        $table->id();
-        $table->unsignedBigInteger('usuario_id');
-        $table->unsignedBigInteger('grado_id');
-        $table->unsignedBigInteger('grupo_id');
-        $table->timestamps();
-    });
-
-    $schema->create('roles', function (Blueprint $table) {
-        $table->id();
-        $table->string('name');
-        $table->string('guard_name');
-        $table->timestamps();
-    });
-
-    $schema->create('permissions', function (Blueprint $table) {
-        $table->id();
-        $table->string('name');
-        $table->string('guard_name');
-        $table->timestamps();
-    });
-
-    $schema->create('model_has_roles', function (Blueprint $table) {
-        $table->unsignedBigInteger('role_id');
-        $table->string('model_type');
-        $table->unsignedBigInteger('model_id');
-    });
-
-    $schema->create('model_has_permissions', function (Blueprint $table) {
-        $table->unsignedBigInteger('permission_id');
-        $table->string('model_type');
-        $table->unsignedBigInteger('model_id');
-    });
-
-    $schema->create('role_has_permissions', function (Blueprint $table) {
-        $table->unsignedBigInteger('permission_id');
-        $table->unsignedBigInteger('role_id');
-    });
-
-    $schema->create('base_materia', function (Blueprint $table) {
-        $table->id();
-        $table->string('nombre_materia');
-        $table->timestamps();
-    });
-
-    $schema->create('materias', function (Blueprint $table) {
-        $table->id();
-        $table->unsignedBigInteger('materia_id');
-        $table->unsignedBigInteger('grado_id');
-        $table->unsignedBigInteger('grupo_id');
-        $table->integer('intensidad_horaria')->default(4);
-        $table->unsignedBigInteger('profesor_id')->nullable();
-        $table->timestamps();
-    });
-
-    $schema->create('periodos', function (Blueprint $table) {
-        $table->id();
-        $table->string('periodo');
-        $table->date('fecha_inicio')->nullable();
-        $table->date('fecha_fin')->nullable();
-        $table->timestamps();
-    });
-
-    $schema->create('notas_finales_materias', function (Blueprint $table) {
-        $table->id();
-        $table->unsignedBigInteger('estudiante_id');
-        $table->unsignedBigInteger('materia_id');
-        $table->unsignedBigInteger('periodo_id');
-        $table->decimal('nota_final', 5, 2);
-        $table->timestamps();
-    });
-
-    $schema->create('notas_recuperaciones', function (Blueprint $table) {
-        $table->id();
-        $table->unsignedBigInteger('estudiante_id');
-        $table->unsignedBigInteger('materia_id');
-        $table->unsignedBigInteger('periodo_id');
-        $table->decimal('nota_final', 5, 2);
-        $table->timestamps();
-    });
-
-    $schema->create('competencias', function (Blueprint $table) {
-        $table->id();
-        $table->string('nombre');
-        $table->text('descripcion')->nullable();
-        $table->integer('porcentaje')->default(100);
-        $table->unsignedBigInteger('periodo_id');
-        $table->timestamps();
-    });
-
-    $schema->create('notas_finales_competencias', function (Blueprint $table) {
-        $table->id();
-        $table->unsignedBigInteger('estudiante_id');
-        $table->unsignedBigInteger('materia_id');
-        $table->unsignedBigInteger('competencia_id');
-        $table->decimal('nota_final', 5, 2)->nullable();
-        $table->timestamps();
-    });
+    Artisan::call('migrate', [
+        '--database' => 'sqlite',
+        '--force' => true,
+    ]);
 
     app(PermissionRegistrar::class)->forgetCachedPermissions();
 }
@@ -163,15 +38,21 @@ function seedBoletinFixture(bool $withDirector = true): array
     DB::table('grados')->insert(['id' => 5, 'grado' => 'Quinto']);
     DB::table('grupos')->insert(['id' => 1, 'grupo' => 'A']);
 
+    Permission::create(['name' => 'administrar materias', 'guard_name' => 'web']);
+
     Role::create(['name' => 'estudiante', 'guard_name' => 'web']);
+    Role::create(['name' => 'padre', 'guard_name' => 'web']);
     Role::create(['name' => 'profesor', 'guard_name' => 'web']);
     Role::create(['name' => 'administrador', 'guard_name' => 'web']);
     Role::create(['name' => 'Super-Admin', 'guard_name' => 'web']);
 
+    $coordinadorRole = Role::create(['name' => 'coordinador', 'guard_name' => 'web']);
+    $coordinadorRole->givePermissionTo('administrar materias');
+
     $director = Usuario::create([
         'nombre' => 'Ana',
         'apellido' => 'Gomez',
-        'nuip' => '90000001',
+        'nuip' => 90000001,
         'correo' => 'ana.gomez@example.com',
         'password_hash' => 'secret',
     ]);
@@ -180,16 +61,34 @@ function seedBoletinFixture(bool $withDirector = true): array
     $admin = Usuario::create([
         'nombre' => 'Laura',
         'apellido' => 'Admin',
-        'nuip' => '90000002',
+        'nuip' => 90000002,
         'correo' => 'laura.admin@example.com',
         'password_hash' => 'secret',
     ]);
     $admin->assignRole('administrador');
 
+    $coordinador = Usuario::create([
+        'nombre' => 'Diego',
+        'apellido' => 'Coord',
+        'nuip' => 90000003,
+        'correo' => 'diego.coord@example.com',
+        'password_hash' => 'secret',
+    ]);
+    $coordinador->assignRole('coordinador');
+
+    $parent = Usuario::create([
+        'nombre' => 'Pedro',
+        'apellido' => 'Perez',
+        'nuip' => 80000001,
+        'correo' => 'pedro.perez@example.com',
+        'password_hash' => 'secret',
+    ]);
+    $parent->assignRole('padre');
+
     $student = Usuario::create([
         'nombre' => 'Carlos',
         'apellido' => 'Perez',
-        'nuip' => '10000001',
+        'nuip' => 10000001,
         'correo' => 'carlos.perez@example.com',
         'password_hash' => 'secret',
     ]);
@@ -198,11 +97,26 @@ function seedBoletinFixture(bool $withDirector = true): array
     $otherStudent = Usuario::create([
         'nombre' => 'Maria',
         'apellido' => 'Lopez',
-        'nuip' => '10000002',
+        'nuip' => 10000002,
         'correo' => 'maria.lopez@example.com',
         'password_hash' => 'secret',
     ]);
     $otherStudent->assignRole('estudiante');
+
+    $studentWithoutGrade = Usuario::create([
+        'nombre' => 'Sofia',
+        'apellido' => 'SinGrado',
+        'nuip' => 10000003,
+        'correo' => 'sofia.singrado@example.com',
+        'password_hash' => 'secret',
+    ]);
+    $studentWithoutGrade->assignRole('estudiante');
+
+    DB::table('usuario_has_child')->insert([
+        'parent_id' => $parent->id,
+        'child_id' => $student->id,
+        'parentesco' => 'Padre',
+    ]);
 
     DB::table('usuario_grado')->insert([
         ['usuario_id' => $student->id, 'grado_id' => 5, 'grupo_id' => 1],
@@ -214,7 +128,7 @@ function seedBoletinFixture(bool $withDirector = true): array
         ['id' => 2, 'nombre_materia' => 'SCHOOL BEHAVIOR'],
     ]);
 
-    DB::table('materias')->insert([
+    $materias = [
         [
             'id' => 10,
             'materia_id' => 1,
@@ -223,15 +137,20 @@ function seedBoletinFixture(bool $withDirector = true): array
             'intensidad_horaria' => 5,
             'profesor_id' => $director->id,
         ],
-        [
+    ];
+
+    if ($withDirector) {
+        $materias[] = [
             'id' => 11,
             'materia_id' => 2,
             'grado_id' => 5,
             'grupo_id' => 1,
             'intensidad_horaria' => 1,
-            'profesor_id' => $withDirector ? $director->id : null,
-        ],
-    ]);
+            'profesor_id' => $director->id,
+        ];
+    }
+
+    DB::table('materias')->insert($materias);
 
     DB::table('periodos')->insert([
         ['id' => 1, 'periodo' => 'P1', 'fecha_inicio' => '2026-01-15', 'fecha_fin' => '2026-03-31'],
@@ -257,6 +176,7 @@ function seedBoletinFixture(bool $withDirector = true): array
             'nombre' => 'C1',
             'descripcion' => 'Resuelve problemas algebraicos',
             'porcentaje' => 50,
+            'profesor_id' => $director->id,
             'periodo_id' => 2,
         ],
         [
@@ -264,6 +184,7 @@ function seedBoletinFixture(bool $withDirector = true): array
             'nombre' => 'C2',
             'descripcion' => 'Aplica geometria analitica',
             'porcentaje' => 50,
+            'profesor_id' => $director->id,
             'periodo_id' => 4,
         ],
     ]);
@@ -273,7 +194,7 @@ function seedBoletinFixture(bool $withDirector = true): array
         ['estudiante_id' => $student->id, 'materia_id' => 10, 'competencia_id' => 101, 'nota_final' => 4.50],
     ]);
 
-    return compact('director', 'admin', 'student', 'otherStudent');
+    return compact('director', 'admin', 'coordinador', 'parent', 'student', 'otherStudent', 'studentWithoutGrade');
 }
 
 beforeEach(function () {
@@ -312,7 +233,7 @@ test('no define boot(), ejecuta 0 queries en $refresh y preserva materiasNotas t
     $snapshotData = $component->snapshot['data'];
     expect($snapshotData)->not->toHaveKey('user')
         ->and($snapshotData)->not->toHaveKey('directorCurso')
-        ->and(json_encode($snapshotData))->not->toContain($student->nuip)
+        ->and(json_encode($snapshotData))->not->toContain((string) $student->nuip)
         ->and(json_encode($snapshotData))->not->toContain($student->correo);
 
     // En un request posterior ($refresh), no se ejecutan queries y se conservan notas y competencias
@@ -327,7 +248,7 @@ test('no define boot(), ejecuta 0 queries en $refresh y preserva materiasNotas t
     expect(DB::getQueryLog())->toHaveCount(0);
 });
 
-test('despacha N/A cuando SCHOOL BEHAVIOR no tiene profesor asignado', function () {
+test('despacha N/A cuando no existe materia SCHOOL BEHAVIOR con director asignado', function () {
     Carbon::setTestNow(Carbon::create(2026, 7, 15, 10, 0, 0));
     ['student' => $student] = seedBoletinFixture(withDirector: false);
     session()->put('school_year', 2026);
@@ -338,9 +259,9 @@ test('despacha N/A cuando SCHOOL BEHAVIOR no tiene profesor asignado', function 
         ->assertDispatched('directorCursoNombre', 'N/A');
 });
 
-test('recargarBoletin actualiza los datos y vuelve a despachar directorCursoNombre', function () {
+test('recargarBoletin actualiza los datos, re-despacha directorCursoNombre y falla con 403 si pierde autorizacion', function () {
     Carbon::setTestNow(Carbon::create(2026, 7, 15, 10, 0, 0));
-    ['student' => $student] = seedBoletinFixture();
+    ['student' => $student, 'otherStudent' => $otherStudent] = seedBoletinFixture();
     session()->put('school_year', 2026);
     $this->actingAs($student);
 
@@ -355,14 +276,29 @@ test('recargarBoletin actualiza los datos y vuelve a despachar directorCursoNomb
         ->assertDispatched('directorCursoNombre', 'Ana Gomez')
         ->assertSee('9.50')
         ->assertSee('Aplica geometria analitica');
+
+    // Si cambia el usuario autenticado a otro estudiante sin permiso, recargarBoletin retorna 403
+    $this->actingAs($otherStudent);
+    $component->call('recargarBoletin')->assertForbidden();
+
+    // Si pierde autenticacion, recargarBoletin retorna 403
+    $this->actingAs($student);
+    $componentSinSesion = Livewire::test(Boletin::class, ['estudianteID' => $student->id]);
+    Auth::logout();
+    $componentSinSesion->call('recargarBoletin')->assertForbidden();
 });
 
-test('resuelve todas las ramas de periodo de forma determinista con now() y orderBy fecha_fin', function () {
+test('resuelve todas las ramas de periodo de forma determinista incluyendo school_year vacio y periodo 1', function () {
     ['student' => $student] = seedBoletinFixture();
     $this->actingAs($student);
 
     // Reinsertar periodos en orden inverso para verificar determinismo con orderBy('fecha_fin', 'asc')
+    DB::table('notas_finales_competencias')->delete();
+    DB::table('competencias')->delete();
+    DB::table('notas_recuperaciones')->delete();
+    DB::table('notas_finales_materias')->delete();
     DB::table('periodos')->delete();
+
     DB::table('periodos')->insert([
         ['id' => 4, 'periodo' => 'P4', 'fecha_inicio' => '2026-10-01', 'fecha_fin' => '2026-12-15'],
         ['id' => 3, 'periodo' => 'P3', 'fecha_inicio' => '2026-07-01', 'fecha_fin' => '2026-09-30'],
@@ -380,25 +316,52 @@ test('resuelve todas las ramas de periodo de forma determinista con now() y orde
     session()->forget('school_year');
     Carbon::setTestNow(Carbon::create(2026, 5, 10, 12, 0, 0));
     Livewire::test(Boletin::class, ['estudianteID' => $student->id])
-        ->assertSet('periodoId', 1); // fecha_fin > 2026-05-10 => id 2, mes 5 => 2 - 1 = 1
+        ->assertSet('periodoId', 1);
 
-    // 3. Mes < 4 -> retorna el id del periodo activo
+    // 3. school_year cadena vacia '' -> asume año actual (no coerciona '' a 0)
+    session()->put('school_year', '');
+    Carbon::setTestNow(Carbon::create(2026, 5, 10, 12, 0, 0));
+    Livewire::test(Boletin::class, ['estudianteID' => $student->id])
+        ->assertSet('periodoId', 1);
+
+    // 4. Mes < 4 -> retorna el id del periodo activo
     Carbon::setTestNow(Carbon::create(2026, 2, 10, 12, 0, 0));
     session()->put('school_year', 2026);
     Livewire::test(Boletin::class, ['estudianteID' => $student->id])
         ->assertSet('periodoId', 1);
 
-    // 4. Mes >= 11 -> retorna el id del periodo activo
+    // 5. Mes >= 11 -> retorna el id del periodo activo
     Carbon::setTestNow(Carbon::create(2026, 11, 10, 12, 0, 0));
     session()->put('school_year', 2026);
     Livewire::test(Boletin::class, ['estudianteID' => $student->id])
         ->assertSet('periodoId', 4);
 
-    // 5. Mes entre 4 y 10 -> retorna id - 1
+    // 6. Mes entre 4 y 10 -> retorna el periodo cerrado anterior
     Carbon::setTestNow(Carbon::create(2026, 8, 10, 12, 0, 0));
     session()->put('school_year', 2026);
     Livewire::test(Boletin::class, ['estudianteID' => $student->id])
-        ->assertSet('periodoId', 2); // fecha_fin > 2026-08-10 => id 3, mes 8 => 3 - 1 = 2
+        ->assertSet('periodoId', 2);
+
+    // 7. Mes entre 4 y 10 cuando el primer periodo futuro tiene id === 1 y no hay periodo cerrado previo -> null (no 0)
+    DB::table('periodos')->delete();
+    DB::table('periodos')->insert([
+        ['id' => 1, 'periodo' => 'P1', 'fecha_inicio' => '2026-04-01', 'fecha_fin' => '2026-06-30'],
+    ]);
+    Carbon::setTestNow(Carbon::create(2026, 5, 10, 12, 0, 0));
+    session()->put('school_year', 2026);
+
+    DB::flushQueryLog();
+    DB::enableQueryLog();
+
+    Livewire::test(Boletin::class, ['estudianteID' => $student->id])
+        ->assertSet('periodoId', null)
+        ->assertSet('materiasNotas', [])
+        ->assertDontSee('<table', false);
+
+    $executedSql = collect(DB::getQueryLog())->pluck('query')->implode(' ');
+    expect($executedSql)->not->toContain('notas_finales_materias')
+        ->and($executedSql)->not->toContain('notas_recuperaciones')
+        ->and($executedSql)->not->toContain('notas_finales_competencias');
 });
 
 test('corta con estado vacio controlado sin queries 3xN ni materias reprobadas en 0 cuando no hay periodo vigente', function () {
@@ -425,9 +388,45 @@ test('corta con estado vacio controlado sin queries 3xN ni materias reprobadas e
         ->and($executedSql)->not->toContain('notas_finales_competencias');
 });
 
-test('rechaza acceso no autenticado e IDOR de otro estudiante, y permite roles autorizados', function () {
+test('maneja de forma controlada estudianteID vacio, inexistente o estudiante sin grado/grupo', function () {
     Carbon::setTestNow(Carbon::create(2026, 7, 15, 10, 0, 0));
-    ['director' => $profesor, 'admin' => $admin, 'student' => $student, 'otherStudent' => $otherStudent] = seedBoletinFixture();
+    ['admin' => $admin, 'studentWithoutGrade' => $studentWithoutGrade] = seedBoletinFixture();
+    session()->put('school_year', 2026);
+    $this->actingAs($admin);
+
+    // estudianteID vacio
+    Livewire::test(Boletin::class, ['estudianteID' => ''])
+        ->assertSet('periodoId', null)
+        ->assertSet('materiasNotas', [])
+        ->assertSet('directorCursoNombre', 'N/A')
+        ->assertDispatched('directorCursoNombre', 'N/A')
+        ->assertDontSee('<table', false);
+
+    // estudianteID inexistente
+    Livewire::test(Boletin::class, ['estudianteID' => 999999])
+        ->assertSet('materiasNotas', [])
+        ->assertSet('directorCursoNombre', 'N/A')
+        ->assertDispatched('directorCursoNombre', 'N/A')
+        ->assertDontSee('<table', false);
+
+    // estudiante existente pero sin grado/grupo asignado
+    Livewire::test(Boletin::class, ['estudianteID' => $studentWithoutGrade->id])
+        ->assertSet('materiasNotas', [])
+        ->assertSet('directorCursoNombre', 'N/A')
+        ->assertDispatched('directorCursoNombre', 'N/A')
+        ->assertDontSee('<table', false);
+});
+
+test('autoriza estudiante propio, acudiente propio, roles y permisos academicos, y rechaza IDOR o IDs malformados', function () {
+    Carbon::setTestNow(Carbon::create(2026, 7, 15, 10, 0, 0));
+    [
+        'director' => $profesor,
+        'admin' => $admin,
+        'coordinador' => $coordinador,
+        'parent' => $parent,
+        'student' => $student,
+        'otherStudent' => $otherStudent,
+    ] = seedBoletinFixture();
     session()->put('school_year', 2026);
 
     // Sin autenticar -> 403
@@ -438,6 +437,27 @@ test('rechaza acceso no autenticado e IDOR de otro estudiante, y permite roles a
     $this->actingAs($otherStudent);
     Livewire::test(Boletin::class, ['estudianteID' => $student->id])
         ->assertForbidden();
+
+    // Entrada no estrictamente numerica ('5abc') no debe coercionarse al ID del propio estudiante
+    $this->actingAs($student);
+    Livewire::test(Boletin::class, ['estudianteID' => $student->id.'abc'])
+        ->assertForbidden();
+
+    // Acudiente/padre del propio estudiante -> permitido
+    $this->actingAs($parent);
+    Livewire::test(Boletin::class, ['estudianteID' => $student->id])
+        ->assertSet('estudianteID', $student->id)
+        ->assertSee('MATHEMATICS');
+
+    // Acudiente/padre intentando ver boletin de otro estudiante -> 403
+    Livewire::test(Boletin::class, ['estudianteID' => $otherStudent->id])
+        ->assertForbidden();
+
+    // Rol no hardcodeado con permiso Spatie academico ('coordinador') -> permitido
+    $this->actingAs($coordinador);
+    Livewire::test(Boletin::class, ['estudianteID' => $student->id])
+        ->assertSet('estudianteID', $student->id)
+        ->assertSee('MATHEMATICS');
 
     // Profesor -> permitido
     $this->actingAs($profesor);

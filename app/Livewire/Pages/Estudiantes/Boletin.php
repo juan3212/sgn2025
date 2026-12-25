@@ -9,6 +9,8 @@ use App\Models\NotaRecuperacion;
 use App\Models\Periodo;
 use App\Models\Usuario;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
 
@@ -43,30 +45,69 @@ class Boletin extends Component
         $this->cargarBoletin();
     }
 
+    protected function normalizarEstudianteId($estudianteID): ?int
+    {
+        if (is_int($estudianteID)) {
+            return $estudianteID > 0 ? $estudianteID : null;
+        }
+
+        if (is_string($estudianteID) && ctype_digit($estudianteID) && (int) $estudianteID > 0) {
+            return (int) $estudianteID;
+        }
+
+        return null;
+    }
+
     protected function autorizarAccesoEstudiante($estudianteID): void
     {
         $usuarioActual = Auth::user();
 
         abort_if(! $usuarioActual, 403);
 
-        $esMismoEstudiante = filled($estudianteID)
-            && (int) $usuarioActual->id === (int) $estudianteID;
+        $estudianteId = $this->normalizarEstudianteId($estudianteID);
+
+        $esMismoEstudiante = $estudianteId !== null
+            && (int) $usuarioActual->id === $estudianteId;
+
+        $esAcudiente = $estudianteId !== null
+            && DB::table('usuario_has_child')
+                ->where('parent_id', $usuarioActual->id)
+                ->where('child_id', $estudianteId)
+                ->exists();
+
+        $tienePermisoAcademico = Gate::forUser($usuarioActual)->any([
+            'administracion general',
+            'administrar materias',
+            'administrar estudiantes',
+            'administrar notas',
+        ]);
+
         $tieneRolAutorizado = $usuarioActual->hasRole([
             'administrador',
             'profesor',
             'Super-Admin',
         ]);
 
-        abort_unless($esMismoEstudiante || $tieneRolAutorizado, 403);
+        abort_unless(
+            $esMismoEstudiante || $esAcudiente || $tienePermisoAcademico || $tieneRolAutorizado,
+            403
+        );
+    }
+
+    protected function limpiarBoletin(): void
+    {
+        $this->materiasNotas = [];
+        $this->directorCurso = null;
+        $this->getDirectorCurso();
     }
 
     protected function cargarBoletin(): void
     {
-        if (empty($this->estudianteID)) {
-            $this->materiasNotas = [];
+        $estudianteId = $this->normalizarEstudianteId($this->estudianteID);
+
+        if ($estudianteId === null) {
             $this->periodoId = null;
-            $this->directorCurso = null;
-            $this->getDirectorCurso();
+            $this->limpiarBoletin();
 
             return;
         }
@@ -75,9 +116,7 @@ class Boletin extends Component
         $this->Periodos();
 
         if (empty($this->user) || $this->periodoId === null) {
-            $this->materiasNotas = [];
-            $this->directorCurso = null;
-            $this->getDirectorCurso();
+            $this->limpiarBoletin();
 
             return;
         }
@@ -175,7 +214,7 @@ class Boletin extends Component
         $ahora = now();
         $year = session()->get('school_year');
 
-        if ($year !== null && (int) $year !== $ahora->year) {
+        if (filled($year) && is_numeric($year) && (int) $year !== $ahora->year) {
             return 4;
         }
 
@@ -191,7 +230,15 @@ class Boletin extends Component
             return $periodo->id;
         }
 
-        return $periodo->id - 1;
+        $periodoAnterior = Periodo::where('fecha_fin', '<=', $ahora)
+            ->orderBy('fecha_fin', 'desc')
+            ->first();
+
+        if ($periodoAnterior) {
+            return $periodoAnterior->id;
+        }
+
+        return $periodo->id > 1 ? $periodo->id - 1 : null;
     }
 
     protected function NotasCompetencias($materiaId)
@@ -282,9 +329,7 @@ class Boletin extends Component
     protected function setNotas()
     {
         if (empty($this->user) || $this->periodoId === null) {
-            $this->materiasNotas = [];
-            $this->directorCurso = null;
-            $this->getDirectorCurso();
+            $this->limpiarBoletin();
 
             return;
         }
