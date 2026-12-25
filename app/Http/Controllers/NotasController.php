@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use App\Models\Usuario;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Foundation\Validation\ValidatesRequests;
 use Illuminate\Support\Facades\Validator;
@@ -13,6 +14,10 @@ class NotasController extends Controller
 {
     use ValidatesRequests;
     //
+
+    private const MAX_BATCH_SIZE = 2000;
+
+    private const UPSERT_CHUNK_SIZE = 500;
 
     public $actividad_id;
     public $grupo_id;
@@ -92,98 +97,160 @@ class NotasController extends Controller
 
     public function save(Request $request)
     {
-        try {
-            if (!$request->has("notas") || !$request->has("actividad_id")) {
-                return response()->json(
-                    [
-                        "success" => false,
-                        "message" => "No se proporcionaron datos de notas",
-                        "error_type" => "validation",
-                    ],
-                    400,
-                );
-            }
+        $user = Auth::user();
+        if (! $user) {
+            return response()->json(
+                [
+                    "success" => false,
+                    "message" => "No autenticado",
+                    "error_type" => "auth",
+                ],
+                401,
+            );
+        }
 
-            $this->actividad_id = $request->actividad_id;
-            $notasData = $request->notas;
+        if (!$request->has("notas") || !$request->has("actividad_id")) {
+            return response()->json(
+                [
+                    "success" => false,
+                    "message" => "No se proporcionaron datos de notas",
+                    "error_type" => "validation",
+                ],
+                400,
+            );
+        }
 
-            // Validación de todas las notas antes de procesar
-            foreach ($notasData as $nota) {
-                $validator = Validator::make(
-                    ["nota" => $nota],
-                    rules: [
-                        "nota.id" => "required",
-                        "nota.valor" => "required|numeric|between:0,10",
-                    ],
-                );
+        $batchValidator = Validator::make(
+            $request->only(["actividad_id", "notas"]),
+            [
+                "actividad_id" => "required|integer",
+                "notas" => "array|max:" . self::MAX_BATCH_SIZE,
+            ],
+        );
 
-                if ($validator->fails()) {
-                    return response()->json(
-                        [
-                            "success" => false,
-                            "message" =>
-                                "Error de validación en los datos proporcionados",
-                            "error_type" => "validation",
-                            "errors" => $validator->errors(),
-                            "data" => $nota,
-                        ],
-                        422,
-                    );
-                }
-            }
-
-            DB::beginTransaction();
-            try {
-                foreach ($notasData as $nota) {
-                    DB::table("notas")->updateOrInsert(
-                        [
-                            "estudiante_id" => $nota["id"],
-                            "actividad_id" => $this->actividad_id,
-                        ],
-                        [
-                            "valor" => $nota["valor"],
-                        ],
-                    );
-
-                    $save = new NotaFinalService(
-                        $nota["valor"],
-                        $this->actividad_id,
-                        $nota["id"],
-                    );
-                    $save->updateNotaFinal();
-                }
-                DB::commit();
-
-                return response()->json([
-                    "success" => true,
-                    "message" => "Notas guardadas exitosamente",
-                    "count" => count($notasData),
-                ]);
-            } catch (\Exception $e) {
-                DB::rollBack();
-                throw $e;
-            }
-        } catch (\Illuminate\Database\QueryException $e) {
+        if ($batchValidator->fails()) {
             return response()->json(
                 [
                     "success" => false,
                     "message" =>
-                        "Error al guardar las notas en la base de datos",
-                    "error_type" => "database",
-                    "error_details" => $e->getMessage(),
+                        "Error de validación en los datos proporcionados",
+                    "error_type" => "validation",
+                    "errors" => $batchValidator->errors(),
                 ],
-                500,
+                422,
             );
-        } catch (\Exception $e) {
+        }
+
+        $actividadId = (int) $request->actividad_id;
+        $notasData = $request->notas;
+
+        // Validación de todas las notas antes de procesar
+        foreach ($notasData as $nota) {
+            $validator = Validator::make(
+                ["nota" => $nota],
+                rules: [
+                    "nota.id" => "required|integer",
+                    "nota.valor" => "required|numeric|between:0,10",
+                ],
+            );
+
+            if ($validator->fails()) {
+                return response()->json(
+                    [
+                        "success" => false,
+                        "message" =>
+                            "Error de validación en los datos proporcionados",
+                        "error_type" => "validation",
+                        "errors" => $validator->errors(),
+                        "data" => $nota,
+                    ],
+                    422,
+                );
+            }
+        }
+
+        $notasPorClave = [];
+        foreach ($notasData as $nota) {
+            $estudianteId = (int) $nota["id"];
+            $key = "{$estudianteId}:{$actividadId}";
+            $notasPorClave[$key] = [
+                "estudiante_id" => $estudianteId,
+                "actividad_id" => $actividadId,
+                "valor" => $nota["valor"],
+            ];
+        }
+
+        $notasRows = array_values($notasPorClave);
+        usort($notasRows, static function (array $a, array $b): int {
+            return ($a["estudiante_id"] <=> $b["estudiante_id"])
+                ?: ($a["actividad_id"] <=> $b["actividad_id"]);
+        });
+
+        $authError = NotaFinalService::authorizeNotasPayload(
+            $user,
+            [$actividadId],
+            $notasRows,
+        );
+        if ($authError !== null) {
             return response()->json(
                 [
                     "success" => false,
-                    "message" => "Error interno del servidor",
-                    "error_type" => "server",
-                    "error_details" => $e->getMessage(),
+                    "message" => $authError["message"],
+                    "error_type" => $authError["error_type"],
                 ],
-                500,
+                $authError["status"],
             );
+        }
+
+        try {
+            DB::transaction(function () use ($notasRows): void {
+                if ($notasRows === []) {
+                    return;
+                }
+
+                foreach (array_chunk($notasRows, self::UPSERT_CHUNK_SIZE) as $chunk) {
+                    DB::table("notas")->upsert(
+                        $chunk,
+                        ["estudiante_id", "actividad_id"],
+                        ["valor"],
+                    );
+                }
+
+                NotaFinalService::updateNotasFinalesBatch($notasRows);
+            });
+
+            return response()->json([
+                "success" => true,
+                "message" => "Notas guardadas exitosamente",
+                "count" => count($notasData),
+            ]);
+        } catch (\Illuminate\Database\QueryException $e) {
+            report($e);
+
+            $response = [
+                "success" => false,
+                "message" =>
+                    "Error al guardar las notas en la base de datos",
+                "error_type" => "database",
+            ];
+            if (config("app.debug")) {
+                $response["error_details"] = $e->getMessage();
+            }
+
+            return response()->json($response, 500);
+        } catch (\Throwable $e) {
+            report($e);
+
+            $response = [
+                "success" => false,
+                "message" => "Error interno del servidor",
+                "error_type" => "server",
+            ];
+            if (config("app.debug")) {
+                $response["error_details"] = $e->getMessage();
+            }
+
+            return response()->json($response, 500);
         }
     }
 

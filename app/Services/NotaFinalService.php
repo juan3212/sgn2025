@@ -9,6 +9,14 @@ use App\Services\CalcularNotasService;
 
 class NotaFinalService
 {
+    private const BATCH_CHUNK_SIZE = 500;
+
+    /**
+     * Roles administrativos (en minúsculas) autorizados a guardar notas de cualquier materia/grupo.
+     *
+     * @var array<int, string>
+     */
+    private const ADMIN_ROLES = ['super-admin', 'administrador'];
 
     public $nota;
     public $actividadId;
@@ -98,35 +106,312 @@ class NotaFinalService
 
     public function updateNotaFinal()
     {
-        $notaCompetencia = $this->updateNotaFinalCompetencia();
-        try{
-            DB::beginTransaction();
-            DB::table('notas_finales_competencias')->updateOrInsert(
+        DB::transaction(function (): void {
+            $notaCompetencia = $this->updateNotaFinalCompetencia();
+
+            DB::table('notas_finales_competencias')->upsert(
                 [
-                    'estudiante_id' => $this->estudianteId,
-                    'materia_id' => $this->materiaId,
-                    'competencia_id' => $this->competenciaId
+                    [
+                        'estudiante_id' => $this->estudianteId,
+                        'materia_id' => $this->materiaId,
+                        'competencia_id' => $this->competenciaId,
+                        'nota_final' => $notaCompetencia,
+                    ],
                 ],
-                [
-                    'nota_final' => $notaCompetencia
-                ]
+                ['estudiante_id', 'materia_id', 'competencia_id'],
+                ['nota_final']
             );
+
             $notaMateria = $this->calcularNotaFinalMateria();
 
-            DB::table('notas_finales_materias')->updateOrInsert(
+            DB::table('notas_finales_materias')->upsert(
                 [
-                    'estudiante_id' => $this->estudianteId,
-                    'materia_id' => $this->materiaId,
-                    'periodo_id' => $this->periodoId
+                    [
+                        'estudiante_id' => $this->estudianteId,
+                        'materia_id' => $this->materiaId,
+                        'periodo_id' => $this->periodoId,
+                        'nota_final' => $notaMateria,
+                    ],
                 ],
-                [
-                    'nota_final' => $notaMateria
-                ]
+                ['estudiante_id', 'materia_id', 'periodo_id'],
+                ['nota_final']
             );
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw $e;
+        });
+    }
+
+    /**
+     * Recalcula y persiste en lote notas_finales_competencias y notas_finales_materias
+     * una sola vez por cada (estudiante, materia, competencia) y (estudiante, materia, periodo)
+     * afectados, manteniendo paridad exacta (incluyendo redondeo DECIMAL(8,2) en competencias)
+     * con el flujo secuencial de updateNotaFinal().
+     *
+     * Todas las lecturas y escrituras se ejecutan dentro de una misma transacción (capturando
+     * cualquier \Throwable) y los lotes se ordenan de forma determinista por clave única antes
+     * de upsert() para minimizar riesgo de deadlocks concurrentes.
+     *
+     * @param  array<int, array{estudiante_id: int|string, actividad_id: int|string}>  $items
+     *
+     * @throws \RuntimeException Si alguna actividad no existe o no tiene competencia asociada.
+     */
+    public static function updateNotasFinalesBatch(array $items): void
+    {
+        if ($items === []) {
+            return;
         }
+
+        DB::transaction(function () use ($items): void {
+            $actividadIds = [];
+            foreach ($items as $item) {
+                $actividadIds[(int) $item['actividad_id']] = true;
+            }
+
+            $actividades = [];
+            foreach (array_chunk(array_keys($actividadIds), self::BATCH_CHUNK_SIZE) as $chunkActividadIds) {
+                $rows = DB::table('actividades')
+                    ->select(
+                        'actividades.id as actividad_id',
+                        'actividades.materia_id',
+                        'actividades.competencia_id',
+                        'competencias.porcentaje as competencia_porcentaje',
+                        'competencias.periodo_id as competencia_periodo_id'
+                    )
+                    ->join('competencias', 'actividades.competencia_id', '=', 'competencias.id')
+                    ->whereIn('actividades.id', $chunkActividadIds)
+                    ->get();
+
+                foreach ($rows as $row) {
+                    $actividades[(int) $row->actividad_id] = $row;
+                }
+            }
+
+            $competenciasAfectadas = [];
+            $materiasAfectadas = [];
+
+            foreach ($items as $item) {
+                $actividadId = (int) $item['actividad_id'];
+                $estudianteId = (int) $item['estudiante_id'];
+                $actividad = $actividades[$actividadId] ?? null;
+
+                if (! $actividad) {
+                    throw new \RuntimeException("Actividad no encontrada: {$actividadId}");
+                }
+
+                $materiaId = (int) $actividad->materia_id;
+                $competenciaId = (int) $actividad->competencia_id;
+                $periodoId = (int) $actividad->competencia_periodo_id;
+                $porcentaje = $actividad->competencia_porcentaje / 100;
+
+                $compKey = "{$estudianteId}:{$materiaId}:{$competenciaId}";
+                if (! isset($competenciasAfectadas[$compKey])) {
+                    $competenciasAfectadas[$compKey] = [
+                        'estudiante' => $estudianteId,
+                        'materia' => $materiaId,
+                        'competencia' => $competenciaId,
+                        'porcentaje' => $porcentaje,
+                    ];
+                }
+
+                $matKey = "{$estudianteId}:{$materiaId}:{$periodoId}";
+                if (! isset($materiasAfectadas[$matKey])) {
+                    $materiasAfectadas[$matKey] = [
+                        'estudiante' => $estudianteId,
+                        'materia' => $materiaId,
+                        'periodo' => $periodoId,
+                    ];
+                }
+            }
+
+            $calcularNotas = new CalcularNotasService;
+            $promediosCompetencias = $calcularNotas->calcularNotasCompetenciasBatch($competenciasAfectadas);
+
+            $competenciaRows = [];
+            foreach ($competenciasAfectadas as $compKey => $meta) {
+                $nuevaNota = $promediosCompetencias[$compKey] ?? 0;
+                $competenciaRows[] = [
+                    'estudiante_id' => $meta['estudiante'],
+                    'materia_id' => $meta['materia'],
+                    'competencia_id' => $meta['competencia'],
+                    'nota_final' => $nuevaNota * $meta['porcentaje'],
+                ];
+            }
+
+            usort($competenciaRows, static function (array $a, array $b): int {
+                return ($a['estudiante_id'] <=> $b['estudiante_id'])
+                    ?: ($a['materia_id'] <=> $b['materia_id'])
+                    ?: ($a['competencia_id'] <=> $b['competencia_id']);
+            });
+
+            foreach (array_chunk($competenciaRows, self::BATCH_CHUNK_SIZE) as $chunk) {
+                DB::table('notas_finales_competencias')->upsert(
+                    $chunk,
+                    ['estudiante_id', 'materia_id', 'competencia_id'],
+                    ['nota_final']
+                );
+            }
+
+            // Se lee desde notas_finales_competencias después del upsert para propagar
+            // exactamente el redondeo DECIMAL(8,2) hacia notas_finales_materias.
+            $totalesMaterias = $calcularNotas->calcularNotasMateriasPeriodoBatch($materiasAfectadas);
+
+            $materiaRows = [];
+            foreach ($materiasAfectadas as $matKey => $meta) {
+                $materiaRows[] = [
+                    'estudiante_id' => $meta['estudiante'],
+                    'materia_id' => $meta['materia'],
+                    'periodo_id' => $meta['periodo'],
+                    'nota_final' => $totalesMaterias[$matKey] ?? 0,
+                ];
+            }
+
+            usort($materiaRows, static function (array $a, array $b): int {
+                return ($a['estudiante_id'] <=> $b['estudiante_id'])
+                    ?: ($a['materia_id'] <=> $b['materia_id'])
+                    ?: ($a['periodo_id'] <=> $b['periodo_id']);
+            });
+
+            foreach (array_chunk($materiaRows, self::BATCH_CHUNK_SIZE) as $chunk) {
+                DB::table('notas_finales_materias')->upsert(
+                    $chunk,
+                    ['estudiante_id', 'materia_id', 'periodo_id'],
+                    ['nota_final']
+                );
+            }
+        });
+    }
+
+    /**
+     * Verifica autenticación, existencia de actividades y, para usuarios sin rol administrativo,
+     * titularidad de cada materia y pertenencia de cada estudiante al grado/grupo correspondiente.
+     *
+     * Retorna `null` si está autorizado o un arreglo estructurado con `status`, `message` y `error_type`
+     * para que los controladores respondan en formato JSON consistente.
+     *
+     * @param  mixed  $user
+     * @param  array<int, int>  $actividadIds
+     * @param  array<int, array{estudiante_id: int, actividad_id: int}>  $notasRows
+     * @return array{status: int, message: string, error_type: string}|null
+     */
+    public static function authorizeNotasPayload($user, array $actividadIds, array $notasRows = []): ?array
+    {
+        if (! $user) {
+            return [
+                'status' => 401,
+                'message' => 'No autenticado',
+                'error_type' => 'auth',
+            ];
+        }
+
+        $ids = [];
+        foreach ($actividadIds as $id) {
+            $ids[(int) $id] = true;
+        }
+        foreach ($notasRows as $row) {
+            $ids[(int) $row['actividad_id']] = true;
+        }
+
+        $actividadIdsUnicos = array_keys($ids);
+        if ($actividadIdsUnicos === []) {
+            return null;
+        }
+
+        $actividades = [];
+        foreach (array_chunk($actividadIdsUnicos, self::BATCH_CHUNK_SIZE) as $chunkIds) {
+            $rows = DB::table('actividades')
+                ->join('materias', 'actividades.materia_id', '=', 'materias.id')
+                ->whereIn('actividades.id', $chunkIds)
+                ->select(
+                    'actividades.id',
+                    'materias.profesor_id',
+                    'materias.grado_id',
+                    'materias.grupo_id',
+                )
+                ->get();
+
+            foreach ($rows as $row) {
+                $actividades[(int) $row->id] = $row;
+            }
+        }
+
+        if (count($actividades) !== count($actividadIdsUnicos)) {
+            return [
+                'status' => 404,
+                'message' => 'Actividad no encontrada',
+                'error_type' => 'not_found',
+            ];
+        }
+
+        if (self::isAdminUser($user)) {
+            return null;
+        }
+
+        foreach ($actividades as $actividad) {
+            if ((int) $actividad->profesor_id !== (int) $user->id) {
+                return [
+                    'status' => 403,
+                    'message' => 'No autorizado para modificar notas de estas actividades',
+                    'error_type' => 'auth',
+                ];
+            }
+        }
+
+        if ($notasRows === []) {
+            return null;
+        }
+
+        $estudiantesPorGrupo = [];
+        foreach ($notasRows as $row) {
+            $actividad = $actividades[(int) $row['actividad_id']];
+            $grupoKey = ((int) $actividad->grado_id).':'.((int) $actividad->grupo_id);
+            if (! isset($estudiantesPorGrupo[$grupoKey])) {
+                $estudiantesPorGrupo[$grupoKey] = [
+                    'grado_id' => (int) $actividad->grado_id,
+                    'grupo_id' => (int) $actividad->grupo_id,
+                    'estudiantes' => [],
+                ];
+            }
+            $estudiantesPorGrupo[$grupoKey]['estudiantes'][(int) $row['estudiante_id']] = true;
+        }
+
+        foreach ($estudiantesPorGrupo as $grupo) {
+            $estudianteIds = array_keys($grupo['estudiantes']);
+            $autorizados = 0;
+
+            foreach (array_chunk($estudianteIds, self::BATCH_CHUNK_SIZE) as $chunkIds) {
+                $autorizados += DB::table('usuario_grado')
+                    ->where('grado_id', $grupo['grado_id'])
+                    ->where('grupo_id', $grupo['grupo_id'])
+                    ->whereIn('usuario_id', $chunkIds)
+                    ->distinct()
+                    ->count('usuario_id');
+            }
+
+            if ($autorizados !== count($estudianteIds)) {
+                return [
+                    'status' => 403,
+                    'message' => 'No autorizado para modificar notas de estudiantes fuera de este grupo',
+                    'error_type' => 'auth',
+                ];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Comprueba si el usuario posee algún rol administrativo sin sensibilidad a mayúsculas.
+     *
+     * @param  mixed  $user
+     */
+    private static function isAdminUser($user): bool
+    {
+        if (method_exists($user, 'getRoleNames')) {
+            return $user->getRoleNames()
+                ->map(static fn (string $name): string => strtolower($name))
+                ->intersect(self::ADMIN_ROLES)
+                ->isNotEmpty();
+        }
+
+        return method_exists($user, 'hasRole')
+            && $user->hasRole(['Super-Admin', 'administrador']);
     }
 }
