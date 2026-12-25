@@ -6,11 +6,6 @@ use App\Services\getUserDataService;
 use App\Models\NotaFinalMateria;
 use Illuminate\Support\Facades\Session;
 
-Route::get("pruebaServicio", function () {
-    $service = new App\Services\CambiarGradoUsuarioService();
-    $service->changeGradeUser(953, 10, 3, 10, 2, 1);
-})->middleware(["auth", "verified", "role:Super-Admin"]);
-
 Route::get("/", [App\Http\Controllers\MateriasController::class, "render"])
     ->middleware(["auth", "paymentStatus"])
     ->name("home");
@@ -306,9 +301,6 @@ Route::post("bulk-delete", [
     ->middleware(["auth", "permission:administrar materias"])
     ->name("bulk-delete");
 
-#rutas Prueba
-Route::view("prueba", "pruebas")->name("prueba");
-
 # Dashboard Administrador
 Route::view("dashboard-administrador", "pages.administrador.dashboard")
     ->middleware(["auth", "permission:administracion general"])
@@ -360,7 +352,7 @@ Route::get("gestion-pagos/data", [
     ->middleware(["auth"])
     ->name("gestion-pagos.data");
 
-Route::get("gestion-pagos/change-state/{id}/{tipo}", [
+Route::post("gestion-pagos/change-state/{id}/{tipo}", [
     App\Http\Controllers\administrador\GestionPagosController::class,
     "cambiarEstadoPago",
 ])

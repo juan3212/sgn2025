@@ -25,6 +25,8 @@ class NotasPeriodo extends Component
     public $actividades;
     public $actividadesForm = false;
 
+    private bool $dataLoaded = false;
+
     public function mount($periodoId, $materiaId)
     {
         $this->periodo_id = $periodoId;
@@ -39,6 +41,7 @@ class NotasPeriodo extends Component
         if (!$this->competencias->isEmpty()) {
             $this->getEstudiantes();
         }
+        $this->dataLoaded = true;
     }
 
     public function getCompetencias()
@@ -187,7 +190,9 @@ class NotasPeriodo extends Component
 
     public function render()
     {
-        $this->getData();
+        if (! $this->dataLoaded) {
+            $this->getData();
+        }
 
         return view("livewire.pages.profesores.notas-periodo");
     }

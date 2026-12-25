@@ -45,9 +45,18 @@
 
         function changeState(id, tipo) {
             fetch(`/gestion-pagos/change-state/${id}/${tipo}`, {
-                method: 'get',
+                method: 'POST',
+                headers: {
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') ?? '',
+                    'Accept': 'application/json',
+                },
             })
-            .then(response => response.json())
+            .then(response => {
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+                return response.json();
+            })
             .then(data => {
                 if(data.success) {
                     Swal.fire({
@@ -57,7 +66,17 @@
                         confirmButtonText: 'OK'
                     });
                     $('#estudiantesTable').DataTable().ajax.reload();
+                } else {
+                    throw new Error(data.message || 'Error');
                 }
+            })
+            .catch(() => {
+                Swal.fire({
+                    title: 'Error',
+                    text: 'No se pudo cambiar el estado de pago',
+                    icon: 'error',
+                    confirmButtonText: 'OK'
+                });
             });
         }
 

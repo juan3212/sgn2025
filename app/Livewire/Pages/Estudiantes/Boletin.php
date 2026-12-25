@@ -3,102 +3,252 @@
 namespace App\Livewire\Pages\Estudiantes;
 
 use App\Models\Materia;
-use App\Models\NotaFinalMateria;
 use App\Models\NotaFinalCompetencia;
+use App\Models\NotaFinalMateria;
 use App\Models\NotaRecuperacion;
 use App\Models\Periodo;
 use App\Models\Usuario;
 use App\Services\getUserDataService;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 
 class Boletin extends Component
 {
+    #[Locked]
     public $materiasNotas = [];
+
+    #[Locked]
     public $periodoId;
+
+    #[Locked]
     public $estudianteID;
-    public $user;
-    public $directorCurso;
+
+    protected $user;
+
+    protected $directorCurso;
+
+    #[Locked]
     public $directorCursoNombre;
 
-    public function boot()
-    {
-        $this->getStudentData();
-        $this->Periodos();
-        $this->setNotas();
-    }
     public function mount($estudianteID)
     {
+        $this->autorizarAccesoEstudiante($estudianteID);
         $this->estudianteID = $estudianteID;
-    }
-    public function getStudentData()
-    {
-        $user = new getUserDataService();
-        $user = $user->getUserDataFromID($this->estudianteID);
-        $this->user = $user;
+        $this->cargarBoletin();
     }
 
-    public function getDirectorCurso()
+    public function recargarBoletin(): void
     {
-        $director = Usuario::find($this->directorCurso);
+        $this->autorizarAccesoEstudiante($this->estudianteID);
+        $this->cargarBoletin();
+    }
+
+    protected function normalizarEstudianteId($estudianteID): ?int
+    {
+        if (is_int($estudianteID)) {
+            return $estudianteID > 0 ? $estudianteID : null;
+        }
+
+        if (is_string($estudianteID) && ctype_digit($estudianteID) && (int) $estudianteID > 0) {
+            return (int) $estudianteID;
+        }
+
+        return null;
+    }
+
+    protected function autorizarAccesoEstudiante($estudianteID): void
+    {
+        $usuarioActual = Auth::user();
+
+        abort_if(! $usuarioActual, 403);
+
+        $estudianteId = $this->normalizarEstudianteId($estudianteID);
+
+        $esMismoEstudiante = $estudianteId !== null
+            && (int) $usuarioActual->id === $estudianteId;
+
+        $esAcudiente = $estudianteId !== null
+            && DB::table('usuario_has_child')
+                ->where('parent_id', $usuarioActual->id)
+                ->where('child_id', $estudianteId)
+                ->exists();
+
+        $tienePermisoAcademico = Gate::forUser($usuarioActual)->any([
+            'administracion general',
+            'administrar materias',
+            'administrar estudiantes',
+            'administrar notas',
+        ]);
+
+        $tieneRolAutorizado = $usuarioActual->hasRole([
+            'administrador',
+            'profesor',
+            'Super-Admin',
+        ]);
+
+        abort_unless(
+            $esMismoEstudiante || $esAcudiente || $tienePermisoAcademico || $tieneRolAutorizado,
+            403
+        );
+    }
+
+    protected function limpiarBoletin(): void
+    {
+        $this->materiasNotas = [];
+        $this->directorCurso = null;
+        $this->getDirectorCurso();
+    }
+
+    protected function cargarBoletin(): void
+    {
+        $estudianteId = $this->normalizarEstudianteId($this->estudianteID);
+
+        if ($estudianteId === null) {
+            $this->periodoId = null;
+            $this->limpiarBoletin();
+
+            return;
+        }
+
+        $this->getStudentData();
+        $this->Periodos();
+
+        if (empty($this->user) || $this->periodoId === null) {
+            $this->limpiarBoletin();
+
+            return;
+        }
+
+        $this->setNotas();
+    }
+
+    protected function getStudentData()
+    {
+        $estudiante = Usuario::with(['grados', 'grupos'])->find($this->estudianteID);
+
+        if (! $estudiante) {
+            $this->user = null;
+
+            return;
+        }
+
+        $grado = $estudiante->grados->first();
+        $grupo = $estudiante->grupos->first();
+
+        if (! $grado || ! $grupo) {
+            $this->user = null;
+
+            return;
+        }
+
+        $this->user = [
+            'id' => $estudiante->id,
+            'gradoID' => $grado->id,
+            'grupoID' => $grupo->id,
+        ];
+    }
+
+    protected function getDirectorCurso()
+    {
+        $director = $this->directorCurso ? Usuario::find($this->directorCurso) : null;
         if ($director) {
-            $nombreDirector = $director->nombre . " " . $director->apellido;
-            $this->dispatch("directorCursoNombre", $nombreDirector);
+            $nombreDirector = $director->nombre.' '.$director->apellido;
+            $this->directorCursoNombre = $nombreDirector;
+            $this->dispatch('directorCursoNombre', $nombreDirector);
         } else {
-            $this->dispatch("directorCursoNombre", "N/A");
+            $this->directorCursoNombre = 'N/A';
+            $this->dispatch('directorCursoNombre', 'N/A');
         }
     }
 
     public function render()
     {
-        return view("livewire.pages.estudiantes.boletin");
+        return view('livewire.pages.estudiantes.boletin');
     }
 
-    public function Materias()
+    protected function Materias()
     {
         $materias = Materia::select(
-            "materias.id",
-            "base_materia.nombre_materia",
-            "materias.intensidad_horaria",
-            "materias.profesor_id",
+            'materias.id',
+            'base_materia.nombre_materia',
+            'materias.intensidad_horaria',
+            'materias.profesor_id',
         )
             ->join(
-                "base_materia",
-                "base_materia.id",
-                "=",
-                "materias.materia_id",
+                'base_materia',
+                'base_materia.id',
+                '=',
+                'materias.materia_id',
             )
-            ->where("grado_id", $this->user["gradoID"])
-            ->where("grupo_id", $this->user["grupoID"])
+            ->where('grado_id', $this->user['gradoID'])
+            ->where('grupo_id', $this->user['grupoID'])
             ->get();
+
         return $materias;
     }
 
-    public function NotasMateria($materiaId)
+    protected function NotasMateria($materiaId)
     {
         if ($materiaId === null) {
             return new EloquentCollection;
         }
 
         return $this->cargarNotasPorMateria([$materiaId])->get($materiaId) ?? new EloquentCollection;
+        $notas = NotaFinalMateria::select('nota_final', 'periodo_id')
+            ->where('materia_id', $materiaId)
+            ->where('estudiante_id', $this->user['id'])
+            ->where('periodo_id', '<=', $this->periodoId)
+            ->orderBy('periodo_id', 'asc')
+            ->get();
+        $notas->each(function ($nota) {
+            $nota->nota_final = number_format($nota->nota_final, 2);
+        });
+
+        return $notas;
     }
 
-    public function Periodos()
+    protected function Periodos()
     {
-        $periodo = Periodo::where("fecha_fin", ">", now())->first();
-        $year = session()->get("school_year");
-        if ($year != date("Y")) {
-            $this->periodoId = 4;
-        } elseif (date("n") >= "11") {
-            $this->periodoId = $periodo->id;
-        } elseif (date("n") < "4") {
-            $this->periodoId = $periodo->id;
-        } else {
-            $this->periodoId = $periodo->id - 1;
-        }
+        $this->periodoId = $this->resolverPeriodoId();
     }
 
-    public function NotasCompetencias($materiaId)
+    protected function resolverPeriodoId(): ?int
+    {
+        $ahora = now();
+        $year = session()->get('school_year');
+
+        if (filled($year) && is_numeric($year) && (int) $year !== $ahora->year) {
+            return 4;
+        }
+
+        $periodo = Periodo::where('fecha_fin', '>', $ahora)
+            ->orderBy('fecha_fin', 'asc')
+            ->first();
+
+        if (! $periodo) {
+            return null;
+        }
+
+        if ($ahora->month >= 11 || $ahora->month < 4) {
+            return $periodo->id;
+        }
+
+        $periodoAnterior = Periodo::where('fecha_fin', '<=', $ahora)
+            ->orderBy('fecha_fin', 'desc')
+            ->first();
+
+        if ($periodoAnterior) {
+            return $periodoAnterior->id;
+        }
+
+        return $periodo->id > 1 ? $periodo->id - 1 : null;
+    }
+
+    protected function NotasCompetencias($materiaId)
     {
         if ($materiaId === null) {
             return new EloquentCollection;
@@ -114,14 +264,62 @@ class Boletin extends Component
         }
 
         return $this->cargarRecuperacionesPorMateria([$materiaId])->get($materiaId) ?? new EloquentCollection;
+        $notasCompetencias = NotaFinalCompetencia::select(
+            'competencias.nombre',
+            'competencias.descripcion',
+            'competencias.porcentaje',
+            'notas_finales_competencias.nota_final',
+        )
+            ->where('estudiante_id', $this->user['id'])
+            ->where('materia_id', $materiaId)
+            ->join(
+                'competencias',
+                'competencias.id',
+                '=',
+                'notas_finales_competencias.competencia_id',
+            )
+            ->where('competencias.periodo_id', $this->periodoId)
+            ->orderBy('competencias.nombre', 'asc')
+            ->get();
+
+        $notasCompetencias->each(function ($nota) {
+            if ($nota->nota_final !== null && $nota->porcentaje > 0) {
+                $nota->nota_final = number_format(
+                    $nota->nota_final / ($nota->porcentaje / 100),
+                    2,
+                );
+            } else {
+                $nota->nota_final = 1;
+            }
+        });
+
+        return $notasCompetencias;
     }
-    public function promedioFinal($materiaId, $notasMateria, $notasRecuperacion)
+
+    protected function NotasRecuperacion($materiaId)
+    {
+        $notasRecuperacion = NotaRecuperacion::select(
+            'nota_final',
+            'periodo_id',
+        )
+            ->where('materia_id', $materiaId)
+            ->where('estudiante_id', $this->user['id'])
+            ->orderBy('periodo_id', 'asc')
+            ->get();
+        $notasRecuperacion->each(function ($nota) {
+            $nota->nota_final = number_format($nota->nota_final, 2);
+        });
+
+        return $notasRecuperacion;
+    }
+
+    protected function promedioFinal($materiaId, $notasMateria, $notasRecuperacion)
     {
         $promedioFinal = 0;
         $promedioPeriodo = 0;
         foreach ($notasMateria as $nota) {
             $notaRecuperacion = $notasRecuperacion->firstWhere(
-                "periodo_id",
+                'periodo_id',
                 $nota->periodo_id,
             );
             if ($notaRecuperacion) {
@@ -145,6 +343,7 @@ class Boletin extends Component
         if ($promedioFinal > 0) {
             $promedioFinal = round($promedioFinal / count($notasMateria), 2);
         }
+
         return [$promedioFinal, $promedioPeriodo];
     }
     protected function cargarNotasPorMateria(array $materiaIds)
@@ -236,7 +435,16 @@ class Boletin extends Component
     }
 
     public function setNotas()
+
+    protected function setNotas()
     {
+        if (empty($this->user) || $this->periodoId === null) {
+            $this->limpiarBoletin();
+
+            return;
+        }
+
+        $this->directorCurso = null;
         $materias = $this->Materias();
         $materiasNotas = [];
 
@@ -273,8 +481,57 @@ class Boletin extends Component
                 'promedioPeriodo' => $promedioFinal[1],
                 'competencias' => $competenciasPorMateria->get($materia->id) ?? new EloquentCollection,
             ];
+            $materiasNotas[] = $this->construirRegistroMateria($materia);
         }
         $this->materiasNotas = $materiasNotas;
         $this->getDirectorCurso();
+    }
+
+    protected function construirRegistroMateria($materia): array
+    {
+        if ($materia->nombre_materia == 'SCHOOL BEHAVIOR') {
+            $this->directorCurso = $materia->profesor_id;
+        }
+        $notas = $this->NotasMateria($materia->id);
+        $recuperacion = $this->NotasRecuperacion($materia->id);
+        $promedioFinal = $this->promedioFinal(
+            $materia->id,
+            $notas,
+            $recuperacion,
+        );
+
+        $notasVista = $notas
+            ->toBase()
+            ->map(fn ($nota) => [
+                'periodo_id' => $nota->periodo_id,
+                'nota_final' => $nota->nota_final,
+            ])
+            ->values();
+
+        $recuperacionVista = $recuperacion
+            ->toBase()
+            ->map(fn ($nota) => [
+                'periodo_id' => $nota->periodo_id,
+                'nota_final' => $nota->nota_final,
+            ])
+            ->values();
+
+        $competenciasVista = $this->NotasCompetencias($materia->id)
+            ->toBase()
+            ->map(fn ($competencia) => [
+                'descripcion' => $competencia->descripcion,
+                'nota_final' => $competencia->nota_final,
+            ])
+            ->values();
+
+        return [
+            'materia' => $materia->nombre_materia,
+            'intensidad_horaria' => $materia->intensidad_horaria,
+            'notas' => $notasVista,
+            'recuperacion' => $recuperacionVista,
+            'promedio' => $promedioFinal[0],
+            'promedioPeriodo' => $promedioFinal[1],
+            'competencias' => $competenciasVista,
+        ];
     }
 }

@@ -58,7 +58,7 @@ class LoginForm extends Form
             ]);
         }
 
-        if ($checkRoleRestrictionService->isRoleBlocked($usuario->roles()->first()->id)) {
+        if ($checkRoleRestrictionService->isRoleBlocked($usuario->roles->first()?->id)) {
             Auth::logout();
 
             throw ValidationException::withMessages([
@@ -78,7 +78,6 @@ class LoginForm extends Form
 
         RateLimiter::clear($this->throttleKey());
 
-        Auth::login($usuario, $this->remember);
         session()->put("school_year", date("Y"));
     }
 
