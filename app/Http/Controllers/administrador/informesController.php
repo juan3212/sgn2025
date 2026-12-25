@@ -82,6 +82,9 @@ class informesController extends Controller
 
         // 3. Obtener TODAS las materias que coincidan con el filtro
         $user = Auth::user();
+        if (! $user && ! app()->runningInConsole()) {
+            abort(401, 'No autenticado');
+        }
         $restrictToTeacher = $user && ! $user->hasRole(['Super-Admin', 'administrador']) && ! $user->can('administracion general');
 
         $materiasColeccion = Materia::select('materias.id', 'base_materia.nombre_materia', 'materias.grado_id', 'materias.grupo_id')

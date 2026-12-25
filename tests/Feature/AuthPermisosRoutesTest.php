@@ -6,6 +6,7 @@ use App\Http\Controllers\ActividadesController;
 use App\Http\Controllers\CompetenciasController;
 use App\Http\Controllers\MateriasController;
 use App\Http\Controllers\Matriculas\MostrarContratosController;
+use App\Http\Controllers\Notas\ComentariosController;
 use App\Http\Controllers\UsuariosController;
 use App\Http\Middleware\SetDatabaseConnection;
 use App\Models\Usuario;
@@ -133,6 +134,13 @@ class AuthPermisosRoutesTest extends TestCase
             'nombre' => 'Comp 1',
             'descripcion' => 'Desc',
             'periodo_id' => 1,
+            'profesor_id' => $this->profesorTitular->id,
+            'porcentaje' => 100,
+        ]);
+
+        DB::table('tipo_notas')->insert([
+            'id' => 1,
+            'tipo' => 'Taller',
             'porcentaje' => 100,
         ]);
 
@@ -142,7 +150,9 @@ class AuthPermisosRoutesTest extends TestCase
             'materia_id' => $this->materiaId,
             'competencia_id' => 1,
             'periodo_id' => 1,
+            'tipo_nota' => 1,
             'tipo_nota_id' => 1,
+            'porcentaje' => 100,
         ]);
     }
 
@@ -212,13 +222,20 @@ class AuthPermisosRoutesTest extends TestCase
         $this->actingAs($this->profesorTitular)->get('/materias/data')->assertOk();
         $this->actingAs($this->superAdmin)->get('/materias/data')->assertOk();
 
-        // Estudiante con permiso 'ver materias'/'ver notas' y estado de pago activo no recibe 403
-        DB::table('usuario_estado_pago')->insert([
-            'usuario_id' => $this->estudiante->id,
-            'estado_pago' => 'si',
+        // Estudiante que pasa PaymentStatus (sin registro en usuario_estado_pago) y posee 'ver materias'/'ver notas' recibe 200
+        $this->actingAs($this->estudiante)->get('/materias/data')->assertOk();
+
+        // Estudiante que pasa PaymentStatus pero SIN permisos de materias/notas recibe 403
+        $estudianteSinPermisos = Usuario::create([
+            'nombre' => 'Sin',
+            'apellido' => 'Permisos',
+            'nuip' => 100099,
+            'correo' => 'sin_permisos_100099@example.test',
+            'password_hash' => 'password',
         ]);
-        $studentResponse = $this->actingAs($this->estudiante)->get('/materias/data');
-        $this->assertNotEquals(403, $studentResponse->getStatusCode());
+        $rolSinPermisos = Role::firstOrCreate(['name' => 'estudiante-sin-permisos', 'guard_name' => 'web']);
+        $estudianteSinPermisos->assignRole($rolSinPermisos);
+        $this->actingAs($estudianteSinPermisos)->get('/materias/data')->assertStatus(403);
 
         $this->actingAs($this->estudiante)->get('/competencias/data')->assertStatus(403);
         $this->actingAs($this->padre)->get('/competencias/data')->assertStatus(403);
@@ -240,21 +257,64 @@ class AuthPermisosRoutesTest extends TestCase
         $this->actingAs($this->estudiante)->get('/informes/facturacion-electronica/export')->assertStatus(403);
         $this->actingAs($this->profesorTitular)->get('/informes/facturacion-electronica/export')->assertStatus(403);
 
-        // Informes académicos
+        // Informes académicos + aislamiento por profesor_id (3 materias reprobadas para tipoInforme 'reprobados')
+        DB::table('base_materia')->insert([
+            ['id' => 2, 'nombre_materia' => 'SCIENCE'],
+            ['id' => 3, 'nombre_materia' => 'ENGLISH'],
+        ]);
+        $materia2Id = DB::table('materias')->insertGetId([
+            'materia_id' => 2,
+            'profesor_id' => $this->profesorTitular->id,
+            'grado_id' => 1,
+            'grupo_id' => 1,
+            'intensidad_horaria' => 4,
+        ]);
+        $materia3Id = DB::table('materias')->insertGetId([
+            'materia_id' => 3,
+            'profesor_id' => $this->profesorTitular->id,
+            'grado_id' => 1,
+            'grupo_id' => 1,
+            'intensidad_horaria' => 4,
+        ]);
+        DB::table('notas_finales_materias')->insert([
+            ['estudiante_id' => $this->estudiante->id, 'materia_id' => $this->materiaId, 'periodo_id' => 1, 'nota_final' => 3.0],
+            ['estudiante_id' => $this->estudiante->id, 'materia_id' => $materia2Id, 'periodo_id' => 1, 'nota_final' => 3.5],
+            ['estudiante_id' => $this->estudiante->id, 'materia_id' => $materia3Id, 'periodo_id' => 1, 'nota_final' => 4.0],
+        ]);
+
         $this->actingAs($this->estudiante)->get('/informes')->assertStatus(403);
         $this->actingAs($this->finanzas)->get('/informes')->assertStatus(403);
         $this->actingAs($this->estudiante)->get('/informes/generarInforme')->assertStatus(403);
         $this->actingAs($this->finanzas)->get('/informes/generarInforme')->assertStatus(403);
         $this->actingAs($this->estudiante)->get('/informes/exportar')->assertStatus(403);
         $this->actingAs($this->finanzas)->get('/informes/exportar')->assertStatus(403);
-        $this->actingAs($this->profesorTitular)->get('/informes/generarInforme')->assertOk();
-        $this->actingAs($this->adminGeneral)->get('/informes/generarInforme')->assertOk();
 
-        // Certificados
+        // Profesor titular ve los reprobados de sus materias; profesor ajeno recibe lista vacía
+        $titularInforme = $this->actingAs($this->profesorTitular)->get('/informes/generarInforme/1/1');
+        $titularInforme->assertOk();
+        $this->assertCount(1, $titularInforme->json());
+        $this->assertSame('MATH', $titularInforme->json('0.materias.0.materia'));
+
+        $ajenoInforme = $this->actingAs($this->profesorAjeno)->get('/informes/generarInforme/1/1');
+        $ajenoInforme->assertOk();
+        $this->assertSame([], $ajenoInforme->json());
+
+        // Administrador general ve el informe institucional
+        $adminInforme = $this->actingAs($this->adminGeneral)->get('/informes/generarInforme/1/1');
+        $adminInforme->assertOk();
+        $this->assertCount(1, $adminInforme->json());
+
+        // Certificados (negativos y positivos)
         $this->actingAs($this->estudiante)->get("/certificados/{$this->estudiante->id}")->assertStatus(403);
         $this->actingAs($this->profesorTitular)->get("/certificados/{$this->estudiante->id}")->assertStatus(403);
         $this->actingAs($this->finanzas)->get("/certificados/{$this->estudiante->id}")->assertStatus(403);
         $this->actingAs($this->padre)->get("/certificados/{$this->estudiante->id}")->assertStatus(403);
+
+        $this->actingAs($this->adminGeneral)
+            ->withSession(['school_year' => date('Y')])
+            ->get("/certificados/{$this->estudiante->id}")
+            ->assertOk();
+        $this->assertTrue($this->superAdmin->can('administracion general'));
     }
 
     public function test_admin_datatables_prueba_and_periodos_permissions(): void
@@ -305,10 +365,116 @@ class AuthPermisosRoutesTest extends TestCase
         $this->actingAs($this->profesorAjeno)->get("/notas-actividades/{$this->materiaId}/1")->assertStatus(403);
         $this->actingAs($this->profesorAjeno)->get("/tabla-notas?actividad_id={$this->actividadId}")->assertStatus(403);
 
-        // Profesor titular pasa autorización
+        // Profesor titular pasa autorización en lectura
         $this->actingAs($this->profesorTitular)->get("/notas/{$this->actividadId}")->assertOk();
         $this->actingAs($this->profesorTitular)->get("/tabla-notas?actividad_id={$this->actividadId}")->assertOk();
         $this->actingAs($this->superAdmin)->get("/notas/{$this->actividadId}")->assertOk();
+
+        // Escritura POST /notas/save: profesor ajeno bloqueado (403), titular permitido (200)
+        $this->actingAs($this->profesorAjeno)
+            ->postJson('/notas/save', [
+                'actividad_id' => $this->actividadId,
+                'notas' => [
+                    ['id' => $this->estudiante->id, 'valor' => 9.5],
+                ],
+            ])
+            ->assertStatus(403);
+
+        $this->assertDatabaseMissing('notas', [
+            'estudiante_id' => $this->estudiante->id,
+            'actividad_id' => $this->actividadId,
+        ]);
+
+        $this->actingAs($this->profesorTitular)
+            ->postJson('/notas/save', [
+                'actividad_id' => $this->actividadId,
+                'notas' => [
+                    ['id' => $this->estudiante->id, 'valor' => 8.5],
+                ],
+            ])
+            ->assertOk()
+            ->assertJson(['success' => true]);
+
+        $this->assertDatabaseHas('notas', [
+            'estudiante_id' => $this->estudiante->id,
+            'actividad_id' => $this->actividadId,
+            'valor' => 8.5,
+        ]);
+
+        // Escritura POST /notas/saveNotasActividades: profesor ajeno bloqueado (403), titular permitido (200)
+        $this->actingAs($this->profesorAjeno)
+            ->postJson('/notas/saveNotasActividades', [
+                'notas' => [
+                    [
+                        'estudiante_id' => $this->estudiante->id,
+                        'actividad_id' => $this->actividadId,
+                        'valor' => 1.0,
+                        'observacion' => 'No autorizado',
+                    ],
+                ],
+            ])
+            ->assertStatus(403);
+
+        $this->actingAs($this->profesorTitular)
+            ->postJson('/notas/saveNotasActividades', [
+                'notas' => [
+                    [
+                        'estudiante_id' => $this->estudiante->id,
+                        'actividad_id' => $this->actividadId,
+                        'valor' => 9.0,
+                        'observacion' => 'Buen trabajo',
+                    ],
+                ],
+            ])
+            ->assertOk()
+            ->assertJson(['success' => true]);
+
+        $this->assertDatabaseHas('notas', [
+            'estudiante_id' => $this->estudiante->id,
+            'actividad_id' => $this->actividadId,
+            'valor' => 9.0,
+        ]);
+
+        // Escritura POST /notas/saveComentarios: profesor ajeno (403), titular (200), null user (401)
+        $this->actingAs($this->profesorAjeno)
+            ->postJson('/notas/saveComentarios', [
+                'comentarios' => [
+                    [
+                        'estudiante_id' => $this->estudiante->id,
+                        'periodo_id' => 1,
+                        'comentario' => 'No autorizado',
+                    ],
+                ],
+            ])
+            ->assertStatus(403);
+
+        $this->actingAs($this->profesorTitular)
+            ->postJson('/notas/saveComentarios', [
+                'comentarios' => [
+                    [
+                        'estudiante_id' => $this->estudiante->id,
+                        'periodo_id' => 1,
+                        'comentario' => 'Excelente desempeño',
+                    ],
+                ],
+            ])
+            ->assertOk()
+            ->assertJson(['success' => true]);
+
+        $this->assertDatabaseHas('comentarios_estudiante_periodo', [
+            'estudiante_id' => $this->estudiante->id,
+            'periodo_id' => 1,
+            'comentario' => 'Excelente desempeño',
+        ]);
+
+        Auth::logout();
+        $comentariosCtrl = new ComentariosController;
+        try {
+            $comentariosCtrl->saveComentarios(Request::create('/notas/saveComentarios', 'POST'));
+            $this->fail('Se esperaba HttpException 401 cuando Auth::user() es null en ComentariosController');
+        } catch (HttpException $e) {
+            $this->assertSame(401, $e->getStatusCode());
+        }
     }
 
     public function test_delete_controller_enforces_per_resource_permissions(): void
@@ -338,6 +504,85 @@ class AuthPermisosRoutesTest extends TestCase
                 'ids' => [$this->estudiante->id],
             ])
             ->assertStatus(403);
+
+        // Profesor ajeno NO puede eliminar Materia, Actividad ni Competencia de otro profesor
+        $this->actingAs($this->profesorAjeno)
+            ->postJson('/generic-delete', [
+                'controller' => 'Materias',
+                'functionName' => 'delete',
+                'id' => $this->materiaId,
+            ])
+            ->assertStatus(403);
+
+        $this->actingAs($this->profesorAjeno)
+            ->postJson('/generic-delete', [
+                'controller' => 'Actividades',
+                'functionName' => 'delete',
+                'id' => $this->actividadId,
+            ])
+            ->assertStatus(403);
+
+        $this->actingAs($this->profesorAjeno)
+            ->postJson('/generic-delete', [
+                'controller' => 'Competencias',
+                'functionName' => 'delete',
+                'id' => 1,
+            ])
+            ->assertStatus(403);
+
+        $this->actingAs($this->profesorAjeno)
+            ->postJson('/bulk-delete', [
+                'model' => 'Actividad',
+                'functionName' => 'delete',
+                'ids' => [$this->actividadId],
+            ])
+            ->assertStatus(403);
+
+        $this->assertDatabaseHas('actividades', ['id' => $this->actividadId]);
+
+        // Caso positivo: profesor titular SÍ puede eliminar su propia actividad vía generic-delete y bulk-delete
+        $otraActividadId = DB::table('actividades')->insertGetId([
+            'nombre' => 'Act propia 2',
+            'descripcion' => 'Desc',
+            'materia_id' => $this->materiaId,
+            'competencia_id' => 1,
+            'periodo_id' => 1,
+            'tipo_nota' => 1,
+            'tipo_nota_id' => 1,
+            'porcentaje' => 100,
+        ]);
+
+        $this->actingAs($this->profesorTitular)
+            ->postJson('/generic-delete', [
+                'controller' => 'Actividades',
+                'functionName' => 'delete',
+                'id' => $otraActividadId,
+            ])
+            ->assertOk();
+
+        $this->assertDatabaseMissing('actividades', ['id' => $otraActividadId]);
+
+        $bulkActividadId = DB::table('actividades')->insertGetId([
+            'nombre' => 'Act propia bulk',
+            'descripcion' => 'Desc',
+            'materia_id' => $this->materiaId,
+            'competencia_id' => 1,
+            'periodo_id' => 1,
+            'tipo_nota' => 1,
+            'tipo_nota_id' => 1,
+            'porcentaje' => 100,
+        ]);
+
+        $this->actingAs($this->profesorTitular)
+            ->postJson('/bulk-delete', [
+                'model' => 'Actividad',
+                'functionName' => 'delete',
+                'ids' => [$bulkActividadId],
+            ])
+            ->assertOk()
+            ->assertJson(['count' => 1]);
+
+        $this->assertDatabaseMissing('actividades', ['id' => $bulkActividadId]);
     }
 
     public function test_documentos_ver_blocks_idor_non_numeric_id_and_null_user(): void
@@ -519,6 +764,7 @@ class AuthPermisosRoutesTest extends TestCase
             $table->string('nombre');
             $table->text('descripcion')->nullable();
             $table->unsignedBigInteger('periodo_id');
+            $table->unsignedBigInteger('profesor_id');
             $table->integer('porcentaje')->default(100);
             $table->timestamps();
         });
@@ -530,6 +776,13 @@ class AuthPermisosRoutesTest extends TestCase
             $table->timestamps();
         });
 
+        Schema::create('tipo_notas', function (Blueprint $table) {
+            $table->id();
+            $table->string('tipo');
+            $table->float('porcentaje')->default(100);
+            $table->timestamps();
+        });
+
         Schema::create('actividades', function (Blueprint $table) {
             $table->id();
             $table->string('nombre');
@@ -537,7 +790,9 @@ class AuthPermisosRoutesTest extends TestCase
             $table->unsignedBigInteger('materia_id');
             $table->unsignedBigInteger('competencia_id');
             $table->unsignedBigInteger('periodo_id');
+            $table->unsignedBigInteger('tipo_nota')->default(1);
             $table->unsignedBigInteger('tipo_nota_id')->default(1);
+            $table->float('porcentaje')->default(100);
             $table->timestamps();
         });
 
@@ -547,6 +802,15 @@ class AuthPermisosRoutesTest extends TestCase
             $table->unsignedBigInteger('actividad_id');
             $table->float('valor')->default(0);
             $table->text('observacion')->nullable();
+            $table->timestamps();
+        });
+
+        Schema::create('notas_finales_competencias', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('estudiante_id');
+            $table->unsignedBigInteger('materia_id');
+            $table->unsignedBigInteger('competencia_id');
+            $table->float('nota_final')->default(0);
             $table->timestamps();
         });
 
@@ -565,6 +829,14 @@ class AuthPermisosRoutesTest extends TestCase
             $table->unsignedBigInteger('materia_id');
             $table->unsignedBigInteger('periodo_id');
             $table->float('nota_final')->default(0);
+            $table->timestamps();
+        });
+
+        Schema::create('comentarios_estudiante_periodo', function (Blueprint $table) {
+            $table->id();
+            $table->unsignedBigInteger('estudiante_id');
+            $table->unsignedBigInteger('periodo_id');
+            $table->text('comentario');
             $table->timestamps();
         });
 

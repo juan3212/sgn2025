@@ -113,18 +113,20 @@ class NotasController extends Controller
 
     public function save(Request $request)
     {
-        try {
-            if (!$request->has("notas") || !$request->has("actividad_id")) {
-                return response()->json(
-                    [
-                        "success" => false,
-                        "message" => "No se proporcionaron datos de notas",
-                        "error_type" => "validation",
-                    ],
-                    400,
-                );
-            }
+        if (!$request->has("notas") || !$request->has("actividad_id")) {
+            return response()->json(
+                [
+                    "success" => false,
+                    "message" => "No se proporcionaron datos de notas",
+                    "error_type" => "validation",
+                ],
+                400,
+            );
+        }
 
+        $this->authorizeActividad($request->actividad_id);
+
+        try {
             $this->actividad_id = $request->actividad_id;
             $notasData = $request->notas;
 

@@ -117,6 +117,11 @@ class notasActividadesController extends Controller
 
     public function saveNotasActividades(Request $request)
     {
+        $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
+
         $validator = Validator::make($request->all(), [
             "notas" => "required|array",
             "notas.*.estudiante_id" => "required|integer",
@@ -137,6 +142,29 @@ class notasActividadesController extends Controller
                 ],
                 422,
             );
+        }
+
+        $actividadIds = collect($request->notas)
+            ->pluck('actividad_id')
+            ->map(fn ($id) => (int) $id)
+            ->unique()
+            ->values();
+
+        $actividades = DB::table('actividades')
+            ->join('materias', 'actividades.materia_id', '=', 'materias.id')
+            ->whereIn('actividades.id', $actividadIds)
+            ->select('actividades.id', 'materias.profesor_id')
+            ->get();
+
+        if ($actividades->count() !== $actividadIds->count()) {
+            abort(404, 'Actividad no encontrada');
+        }
+
+        if (! $user->hasRole(['Super-Admin', 'administrador'])) {
+            $tieneAjena = $actividades->contains(fn ($actividad) => (int) $actividad->profesor_id !== (int) $user->id);
+            if ($tieneAjena) {
+                abort(403, 'No autorizado para modificar notas de estas actividades');
+            }
         }
 
         DB::beginTransaction();

@@ -30,9 +30,9 @@ class NotasEstudiantes extends Controller
         $materia = Materia::where('id', $materia)->first();
         return $materia;
     }
-    public function getEstudiantes($materiaId)
+    public function getEstudiantes($materiaId, $materia = null)
     {
-        $materia = $this->dataOfMateria($materiaId);
+        $materia = $materia ?? $this->dataOfMateria($materiaId);
         
         $estudiantes = UsuarioGrado::where('grado_id', $materia->grado_id)
         ->where('grupo_id', $materia->grupo_id)
@@ -56,7 +56,7 @@ class NotasEstudiantes extends Controller
             abort(403, 'No autorizado para ver notas de esta materia');
         }
 
-        $estudiante = $this->getEstudiantes($request->materia);
+        $estudiante = $this->getEstudiantes($request->materia, $materia);
         $this->periodo = $request->periodo;
         $this->materia = $request->materia;
         return datatables()->of($estudiante)

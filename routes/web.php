@@ -163,7 +163,7 @@ Route::get("actividades/data", [
     App\Http\Controllers\ActividadesController::class,
     "data",
 ])
-    ->middleware(["auth"])
+    ->middleware(["auth", "permission:administrar actividades|ver materias|ver notas"])
     ->name("actividades.data");
 #notas
 Route::get("notas/{actividad_id}", [

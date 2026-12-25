@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -65,6 +66,10 @@ class DeleteController extends Controller
 
         $requiredPermission = $controllerPermissions[$controllerName] ?? null;
         if (! $requiredPermission || ! $user->can($requiredPermission)) {
+            return response()->json(['error' => 'No autorizado para eliminar este recurso'], 403);
+        }
+
+        if (! $this->authorizeOwnership($controllerName, [(int) $id], $user)) {
             return response()->json(['error' => 'No autorizado para eliminar este recurso'], 403);
         }
         
@@ -136,6 +141,10 @@ class DeleteController extends Controller
         if (! $requiredPermission || ! $user->can($requiredPermission)) {
             return response()->json(['error' => 'No autorizado para eliminar estos recursos'], 403);
         }
+
+        if (! $this->authorizeOwnership($modelName, array_map('intval', $ids), $user)) {
+            return response()->json(['error' => 'No autorizado para eliminar estos recursos'], 403);
+        }
         
         try {
             $modelClass = 'App\\Models\\' . $modelName;
@@ -159,5 +168,34 @@ class DeleteController extends Controller
             Log::error("Error en eliminación masiva: " . $e->getMessage());
             return response()->json(['error' => 'Ha ocurrido un error al eliminar los elementos'], 500);
         }
+    }
+
+    private function authorizeOwnership(string $resource, array $ids, $user): bool
+    {
+        if ($user->hasRole(['Super-Admin', 'administrador'])) {
+            return true;
+        }
+
+        $ids = array_values(array_unique(array_filter($ids, fn ($id) => $id > 0)));
+        if (empty($ids)) {
+            return true;
+        }
+
+        return match ($resource) {
+            'Materias', 'Materia' => ! DB::table('materias')
+                ->whereIn('id', $ids)
+                ->where('profesor_id', '!=', $user->id)
+                ->exists(),
+            'Actividades', 'Actividad' => ! DB::table('actividades')
+                ->join('materias', 'actividades.materia_id', '=', 'materias.id')
+                ->whereIn('actividades.id', $ids)
+                ->where('materias.profesor_id', '!=', $user->id)
+                ->exists(),
+            'Competencias', 'Competencia', 'CompetenciasService', 'CompetenciaService' => ! DB::table('competencias')
+                ->whereIn('id', $ids)
+                ->where('profesor_id', '!=', $user->id)
+                ->exists(),
+            default => true,
+        };
     }
 }
