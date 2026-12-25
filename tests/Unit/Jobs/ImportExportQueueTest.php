@@ -24,6 +24,7 @@ use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Session;
@@ -536,13 +537,15 @@ class ImportExportQueueTest extends TestCase
         }
         $this->assertTrue($forbidden);
 
-        // 4. SistemaController::crearNuevoCiclo enqueues with requestedBy and handles exitCode !== 0
+        // 4. SistemaController::crearNuevoCiclo executes synchronously (--sync) and handles exitCode !== 0
         $this->actingAs($admin);
         Config::set('database.default', 'mysql');
         Config::set('database.default_school_database', 'sgn2026');
         Config::set('database.connections.mysql.database', 'sgn2026');
+        Config::set('database.connections.mysql.password', 's3cr3t!');
         Config::set('database.connections.mysql.url', null);
         DB::swap(new FakeWorkerDbManager(['sgn2026']));
+        Process::fake(fn () => Process::result(output: '', exitCode: 0));
 
         // Existing year -> exitCode 1 -> error flash (NOT success)
         Session::flush();
@@ -550,15 +553,22 @@ class ImportExportQueueTest extends TestCase
         $this->assertSame(302, $existingResponse->getStatusCode());
         $this->assertNotEmpty($existingResponse->getSession()->get('error'));
         $this->assertNull($existingResponse->getSession()->get('success'));
+        Process::assertNothingRan();
 
-        // New year -> enqueues CrearNuevoCicloJob with requestedBy === $admin->id
+        // New year -> executes synchronously via Process with MYSQL_PWD and returns full console output
+        Session::flush();
         $okResponse = $sistemaController->crearNuevoCiclo(Request::create('/crear-ciclo', 'POST', ['anio_destino' => '2027']));
         $this->assertSame(302, $okResponse->getStatusCode());
-        $this->assertNotEmpty($okResponse->getSession()->get('success'));
+        $this->assertStringContainsString('creado exitosamente', (string) $okResponse->getSession()->get('success'));
+        $this->assertStringContainsString('PROCESO COMPLETADO', (string) $okResponse->getSession()->get('console_output'));
+        Queue::assertNotPushed(CrearNuevoCicloJob::class);
 
-        Queue::assertPushedOn('heavy', CrearNuevoCicloJob::class, fn (CrearNuevoCicloJob $job): bool => $job->year === '2027'
-            && $job->schoolDatabase === 'sgn2026'
-            && $job->requestedBy === $admin->id);
+        Process::assertRan(fn ($process): bool => is_array($process->command)
+            && $process->command[0] === 'mysqldump'
+            && ($process->environment['MYSQL_PWD'] ?? null) === 's3cr3t!');
+        Process::assertRan(fn ($process): bool => is_array($process->command)
+            && $process->command[0] === 'mysql'
+            && ($process->environment['MYSQL_PWD'] ?? null) === 's3cr3t!');
     }
 
     public function test_http_routes_execute_with_set_database_connection_middleware_and_preserve_school_year_context(): void
@@ -1119,6 +1129,43 @@ class FakeWorkerConnection
         return in_array($schema, $this->manager->existingSchemas, true)
             ? [(object) ['SCHEMA_NAME' => $schema]]
             : [];
+    }
+
+    public function statement(string $sql): bool
+    {
+        return true;
+    }
+
+    public function getSchemaBuilder(): object
+    {
+        return new class
+        {
+            public function hasTable(string $table): bool
+            {
+                return false;
+            }
+        };
+    }
+
+    public function table(string $table): object
+    {
+        return new class
+        {
+            public function max(string $column): int
+            {
+                return 11;
+            }
+
+            public function pluck(string $column, ?string $key = null): \Illuminate\Support\Collection
+            {
+                return collect([]);
+            }
+
+            public function get(): \Illuminate\Support\Collection
+            {
+                return collect([]);
+            }
+        };
     }
 }
 

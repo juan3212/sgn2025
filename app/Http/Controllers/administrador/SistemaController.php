@@ -3,10 +3,9 @@
 namespace App\Http\Controllers\administrador;
 
 use App\Http\Controllers\Controller;
-use App\Services\SchoolDatabaseManager;
+use App\Services\CrearNuevoCicloService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Artisan;
-use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Log;
 
 class SistemaController extends Controller
@@ -26,30 +25,28 @@ class SistemaController extends Controller
         $anio = (string) $request->anio_destino;
 
         try {
+            // Ampliar el límite de ejecución PHP para el clonado síncrono (acotado al presupuesto del servicio)
+            @set_time_limit(CrearNuevoCicloService::PROCESS_TIMEOUT_SECONDS + 100);
+
             // Log para auditoría
             Log::warning('El usuario '.auth()->user()->id." inició la creación del ciclo {$anio}");
 
-            // 3. Encolar (o ejecutar en modo sync) mediante el comando Artisan preservando requested-by
+            // 3. Ejecutar inmediatamente de forma síncrona con Process (array de argumentos y MYSQL_PWD)
             $exitCode = Artisan::call('app:crear-nuevo-ciclo', [
                 'year' => $anio,
+                '--sync' => true,
                 '--requested-by' => auth()->id(),
             ]);
             $output = Artisan::output();
 
             if ($exitCode !== 0) {
                 return redirect()->back()
-                    ->with('error', trim($output) !== '' ? trim($output) : "No se pudo iniciar la creación del ciclo escolar {$anio}.")
+                    ->with('error', trim($output) !== '' ? trim($output) : "No se pudo crear el ciclo escolar {$anio}.")
                     ->with('console_output', nl2br(e($output)));
             }
 
-            $queueTarget = app(SchoolDatabaseManager::class)->resolveHeavyQueueTarget();
-            $isSync = Config::get("queue.connections.{$queueTarget['connection']}.driver") === 'sync';
-            $message = $isSync
-                ? "¡Ciclo escolar {$anio} creado exitosamente!"
-                : "¡Creación del ciclo escolar {$anio} encolada correctamente!";
-
             return redirect()->back()
-                ->with('success', $message)
+                ->with('success', "¡Ciclo escolar {$anio} creado exitosamente!")
                 ->with('console_output', nl2br(e($output)));
         } catch (\Throwable $e) {
             Log::error("Error creando ciclo {$anio}: ".$e->getMessage());
