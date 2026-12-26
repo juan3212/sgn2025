@@ -12,8 +12,11 @@ use InvalidArgumentException;
 use League\Flysystem\FilesystemException;
 use League\Flysystem\Local\LocalFilesystemAdapter;
 use RuntimeException;
+use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\File\Exception\FileException;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
+use Symfony\Component\Mime\MimeTypes;
 use Throwable;
 
 class DocumentoStorageService
@@ -21,7 +24,21 @@ class DocumentoStorageService
     public const DEFAULT_DISK = 'documentos';
 
     /**
+     * MIME types seguros para visualización inline en el navegador.
+     *
+     * @var array<int, string>
+     */
+    public const SAFE_INLINE_MIME_TYPES = [
+        'application/pdf',
+        'image/jpeg',
+        'image/png',
+        'image/webp',
+    ];
+
+    /**
      * Resuelve el nombre del disco configurado para almacenar y servir documentos.
+     *
+     * Siempre hace fallback seguro al disco privado 'documentos' (nunca a filesystems.default).
      */
     public function resolveDiskName(?string $disk = null): string
     {
@@ -34,9 +51,7 @@ class DocumentoStorageService
             return trim($configured);
         }
 
-        $default = config('filesystems.default', self::DEFAULT_DISK);
-
-        return (is_string($default) && trim($default) !== '') ? trim($default) : self::DEFAULT_DISK;
+        return self::DEFAULT_DISK;
     }
 
     /**
@@ -50,7 +65,8 @@ class DocumentoStorageService
     /**
      * Sanitiza y normaliza una ruta relativa de documento.
      *
-     * Retorna null si la ruta contiene traversal, caracteres de control, esquemas URI o prefijos absolutos inválidos.
+     * Retorna null si la ruta contiene traversal, caracteres de control, barras vacías,
+     * segmentos '.', esquemas URI o prefijos absolutos inválidos.
      */
     public function normalizePath(string $path): ?string
     {
@@ -84,6 +100,40 @@ class DocumentoStorageService
     }
 
     /**
+     * Sanitiza y normaliza un directorio relativo (permite '/' final y raíz vacía '').
+     */
+    public function normalizeDirectory(string $directory): ?string
+    {
+        if (preg_match('/[\x00-\x1F\x7F]/', $directory) === 1) {
+            return null;
+        }
+
+        $clean = str_replace('\\', '/', $directory);
+
+        if (str_contains($clean, '://') || preg_match('/^[a-zA-Z]:\//', ltrim($clean, '/')) === 1) {
+            return null;
+        }
+
+        $clean = trim($clean, '/');
+
+        if ($clean === '') {
+            return '';
+        }
+
+        if (str_contains($clean, '..')) {
+            return null;
+        }
+
+        foreach (explode('/', $clean) as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..') {
+                return null;
+            }
+        }
+
+        return $clean;
+    }
+
+    /**
      * Verifica de forma segura que el documento exista como archivo regular en el disco configurado.
      */
     public function exists(string $path, ?string $disk = null): bool
@@ -97,20 +147,7 @@ class DocumentoStorageService
 
         if ($this->isLocalAdapter($storage)) {
             /** @var FilesystemAdapter $storage */
-            $realRoot = realpath($storage->path(''));
-            if ($realRoot === false) {
-                return false;
-            }
-
-            $realTarget = realpath($storage->path($cleanPath));
-            if ($realTarget === false || ! is_file($realTarget)) {
-                return false;
-            }
-
-            $normalizedRoot = rtrim($realRoot, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR;
-            if (! str_starts_with($realTarget, $normalizedRoot)) {
-                return false;
-            }
+            return $this->resolveLocalRealPath($storage, $cleanPath) !== null;
         }
 
         try {
@@ -125,7 +162,12 @@ class DocumentoStorageService
     }
 
     /**
-     * Genera una respuesta HTTP en streaming para visualizar (inline) o descargar un documento.
+     * Genera una respuesta HTTP para visualizar (inline) o descargar un documento.
+     *
+     * - En discos locales retorna BinaryFileResponse (soporte nativo para Range/206 y Last-Modified).
+     * - En discos remotos retorna StreamedResponse con apertura perezosa y mínimas llamadas de red.
+     * - Aplica cabeceras de seguridad (Cache-Control privado, nosniff, CSP) y fuerza attachment para
+     *   MIME types fuera de la lista blanca segura cuando se solicita inline.
      *
      * @param  array<string, string>  $headers
      */
@@ -137,45 +179,18 @@ class DocumentoStorageService
         ?string $disk = null,
     ): ?Response {
         $cleanPath = $this->normalizePath($path);
-        if ($cleanPath === null || ! $this->exists($cleanPath, $disk)) {
+        if ($cleanPath === null) {
             return null;
         }
 
         $storage = $this->disk($disk);
-        $resolvedHeaders = $this->buildResponseHeaders($storage, $cleanPath, $headers);
 
-        if ($storage instanceof FilesystemAdapter) {
-            return $storage->response($cleanPath, $name, $resolvedHeaders, $disposition);
+        if ($this->isLocalAdapter($storage)) {
+            /** @var FilesystemAdapter $storage */
+            return $this->buildLocalResponse($storage, $cleanPath, $name, $headers, $disposition);
         }
 
-        $stream = $storage->readStream($cleanPath);
-        if (! is_resource($stream)) {
-            return null;
-        }
-
-        $filename = $name ?? basename($cleanPath);
-        $response = new StreamedResponse(static function () use ($stream): void {
-            try {
-                fpassthru($stream);
-            } finally {
-                if (is_resource($stream)) {
-                    fclose($stream);
-                }
-            }
-        }, 200, $resolvedHeaders);
-
-        if (! array_key_exists('Content-Disposition', $resolvedHeaders)) {
-            $response->headers->set(
-                'Content-Disposition',
-                $response->headers->makeDisposition(
-                    $disposition,
-                    $filename,
-                    str_replace('%', '', Str::ascii($filename)),
-                ),
-            );
-        }
-
-        return $response;
+        return $this->buildRemoteResponse($storage, $cleanPath, $name, $headers, $disposition);
     }
 
     /**
@@ -201,10 +216,15 @@ class DocumentoStorageService
         string $name,
         ?string $disk = null,
     ): string {
-        $cleanDirectory = $this->normalizePath($directory);
+        $cleanDirectory = $this->normalizeDirectory($directory);
+
+        if (str_contains($name, '/') || str_contains($name, '\\')) {
+            throw new InvalidArgumentException('Ruta o nombre de documento no válido.');
+        }
+
         $cleanName = $this->normalizePath($name);
 
-        if ($cleanDirectory === null || $cleanName === null || str_contains($cleanName, '/')) {
+        if ($cleanDirectory === null || $cleanName === null) {
             throw new InvalidArgumentException('Ruta o nombre de documento no válido.');
         }
 
@@ -263,16 +283,190 @@ class DocumentoStorageService
             && $storage->getAdapter() instanceof LocalFilesystemAdapter;
     }
 
+    private function resolveLocalRealPath(FilesystemAdapter $storage, string $cleanPath): ?string
+    {
+        $realRoot = realpath($storage->path(''));
+        if ($realRoot === false) {
+            return null;
+        }
+
+        $realTarget = realpath($storage->path($cleanPath));
+        if ($realTarget === false || ! is_file($realTarget)) {
+            return null;
+        }
+
+        $normalizedRoot = rtrim($realRoot, DIRECTORY_SEPARATOR).DIRECTORY_SEPARATOR;
+        if (! str_starts_with($realTarget, $normalizedRoot)) {
+            return null;
+        }
+
+        try {
+            if (! $storage->fileExists($cleanPath)) {
+                return null;
+            }
+        } catch (FilesystemException) {
+            return null;
+        }
+
+        return $realTarget;
+    }
+
+    /**
+     * @param  array<string, string>  $headers
+     */
+    private function buildLocalResponse(
+        FilesystemAdapter $storage,
+        string $cleanPath,
+        ?string $name,
+        array $headers,
+        string $disposition,
+    ): ?Response {
+        $realTarget = $this->resolveLocalRealPath($storage, $cleanPath);
+        if ($realTarget === null) {
+            return null;
+        }
+
+        $resolvedHeaders = $this->buildResponseHeaders($storage, $cleanPath, $headers, preferExtensionMime: false);
+        $effectiveDisposition = $this->resolveSafeDisposition($disposition, $resolvedHeaders['Content-Type']);
+
+        try {
+            // $public = false preserva Cache-Control: private, no-store en BinaryFileResponse
+            $response = new BinaryFileResponse($realTarget, 200, $resolvedHeaders, false);
+        } catch (FileException) {
+            return null;
+        }
+
+        if (! array_key_exists('Content-Disposition', $resolvedHeaders)) {
+            $filename = $name ?? basename($cleanPath);
+            $response->setContentDisposition(
+                $effectiveDisposition,
+                $filename,
+                str_replace('%', '', Str::ascii($filename)),
+            );
+        }
+
+        return $response;
+    }
+
+    /**
+     * @param  array<string, string>  $headers
+     */
+    private function buildRemoteResponse(
+        Filesystem $storage,
+        string $cleanPath,
+        ?string $name,
+        array $headers,
+        string $disposition,
+    ): ?Response {
+        $probe = $this->probeRemoteFile($storage, $cleanPath);
+        if (! $probe['exists']) {
+            return null;
+        }
+
+        $resolvedHeaders = $this->buildResponseHeaders($storage, $cleanPath, $headers, preferExtensionMime: true);
+
+        if ($probe['size'] !== null && ! array_key_exists('Content-Length', $resolvedHeaders)) {
+            $resolvedHeaders['Content-Length'] = (string) $probe['size'];
+        }
+
+        $effectiveDisposition = $this->resolveSafeDisposition($disposition, $resolvedHeaders['Content-Type']);
+        $filename = $name ?? basename($cleanPath);
+
+        $response = new StreamedResponse(static function () use ($storage, $cleanPath): void {
+            try {
+                $stream = $storage->readStream($cleanPath);
+            } catch (Throwable) {
+                return;
+            }
+
+            if (! is_resource($stream)) {
+                return;
+            }
+
+            try {
+                fpassthru($stream);
+            } finally {
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
+            }
+        }, 200, $resolvedHeaders);
+
+        if (! array_key_exists('Content-Disposition', $resolvedHeaders)) {
+            $response->headers->set(
+                'Content-Disposition',
+                $response->headers->makeDisposition(
+                    $effectiveDisposition,
+                    $filename,
+                    str_replace('%', '', Str::ascii($filename)),
+                ),
+            );
+        }
+
+        return $response;
+    }
+
+    /**
+     * Comprueba existencia y tamaño de un documento remoto minimizando llamadas HeadObject.
+     *
+     * @return array{exists: bool, size: ?int}
+     */
+    private function probeRemoteFile(Filesystem $storage, string $cleanPath): array
+    {
+        if ($storage instanceof FilesystemAdapter) {
+            try {
+                $size = $storage->size($cleanPath);
+                if (is_int($size) && $size >= 0) {
+                    return ['exists' => true, 'size' => $size];
+                }
+            } catch (Throwable) {
+                // El archivo puede no existir o el adaptador puede no reportar tamaño
+            }
+
+            try {
+                return ['exists' => $storage->fileExists($cleanPath), 'size' => null];
+            } catch (FilesystemException) {
+                return ['exists' => false, 'size' => null];
+            }
+        }
+
+        try {
+            if (! $storage->exists($cleanPath)) {
+                return ['exists' => false, 'size' => null];
+            }
+        } catch (Throwable) {
+            return ['exists' => false, 'size' => null];
+        }
+
+        $size = null;
+        try {
+            $candidate = $storage->size($cleanPath);
+            if (is_int($candidate) && $candidate >= 0) {
+                $size = $candidate;
+            }
+        } catch (Throwable) {
+            // Omitir Content-Length si el adaptador no soporta size()
+        }
+
+        return ['exists' => true, 'size' => $size];
+    }
+
     /**
      * @param  array<string, string>  $headers
      * @return array<string, string>
      */
-    private function buildResponseHeaders(Filesystem $storage, string $cleanPath, array $headers): array
-    {
+    private function buildResponseHeaders(
+        Filesystem $storage,
+        string $cleanPath,
+        array $headers,
+        bool $preferExtensionMime,
+    ): array {
         $canonicalMap = [
             'content-type' => 'Content-Type',
             'content-disposition' => 'Content-Disposition',
             'content-length' => 'Content-Length',
+            'cache-control' => 'Cache-Control',
+            'content-security-policy' => 'Content-Security-Policy',
             'x-content-type-options' => 'X-Content-Type-Options',
         ];
 
@@ -284,18 +478,52 @@ class DocumentoStorageService
         }
 
         if (! array_key_exists('Content-Type', $normalized)) {
-            $normalized['Content-Type'] = $this->resolveMimeType($storage, $cleanPath);
+            $normalized['Content-Type'] = $this->resolveMimeType($storage, $cleanPath, $preferExtensionMime);
         }
 
         if (! array_key_exists('X-Content-Type-Options', $normalized)) {
             $normalized['X-Content-Type-Options'] = 'nosniff';
         }
 
+        if (! array_key_exists('Cache-Control', $normalized)) {
+            $normalized['Cache-Control'] = 'private, no-store, max-age=0';
+        }
+
+        if (! array_key_exists('Content-Security-Policy', $normalized)) {
+            $baseMime = $this->extractBaseMimeType($normalized['Content-Type']);
+            $normalized['Content-Security-Policy'] = $baseMime === 'application/pdf'
+                ? "default-src 'none'; frame-ancestors 'self'"
+                : "default-src 'none'; sandbox";
+        }
+
         return $normalized;
     }
 
-    private function resolveMimeType(Filesystem $storage, string $cleanPath): string
+    private function resolveSafeDisposition(string $requestedDisposition, string $contentType): string
     {
+        if (strtolower($requestedDisposition) !== 'inline') {
+            return $requestedDisposition;
+        }
+
+        $baseMime = $this->extractBaseMimeType($contentType);
+
+        return in_array($baseMime, self::SAFE_INLINE_MIME_TYPES, true) ? 'inline' : 'attachment';
+    }
+
+    private function extractBaseMimeType(string $contentType): string
+    {
+        return strtolower(trim(explode(';', $contentType)[0]));
+    }
+
+    private function resolveMimeType(Filesystem $storage, string $cleanPath, bool $preferExtensionMime): string
+    {
+        if ($preferExtensionMime) {
+            $extensionMime = $this->guessMimeTypeFromExtension($cleanPath);
+            if ($extensionMime !== null) {
+                return $extensionMime;
+            }
+        }
+
         if ($storage instanceof FilesystemAdapter) {
             try {
                 $mimeType = $storage->mimeType($cleanPath);
@@ -307,6 +535,25 @@ class DocumentoStorageService
             }
         }
 
+        if (! $preferExtensionMime) {
+            $extensionMime = $this->guessMimeTypeFromExtension($cleanPath);
+            if ($extensionMime !== null) {
+                return $extensionMime;
+            }
+        }
+
         return 'application/octet-stream';
+    }
+
+    private function guessMimeTypeFromExtension(string $cleanPath): ?string
+    {
+        $extension = strtolower((string) pathinfo($cleanPath, PATHINFO_EXTENSION));
+        if ($extension === '') {
+            return null;
+        }
+
+        $mimeTypes = MimeTypes::getDefault()->getMimeTypes($extension);
+
+        return $mimeTypes[0] ?? null;
     }
 }

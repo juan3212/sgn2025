@@ -47,32 +47,44 @@ class MostrarArchivosController extends Controller
             return true;
         }
 
+        $pathSegments = explode('/', $cleanPath);
         $userNuip = trim((string) ($usuarioActual->nuip ?? ''));
-        $allowedNuips = $userNuip !== '' ? [$userNuip] : [];
+
+        if ($userNuip !== '' && in_array($userNuip, $pathSegments, true)) {
+            return true;
+        }
+
+        $userId = $usuarioActual->getAuthIdentifier();
+        if ($userId === null) {
+            return false;
+        }
 
         // Si es acudiente/padre, permitir también los documentos de sus hijos a cargo
         $childrenNuips = DB::table('usuario_has_child')
             ->join('usuarios', 'usuarios.id', '=', 'usuario_has_child.child_id')
-            ->where('usuario_has_child.parent_id', $usuarioActual->getAuthIdentifier())
+            ->where('usuario_has_child.parent_id', $userId)
             ->pluck('usuarios.nuip')
             ->map(fn ($n) => trim((string) $n))
             ->filter(fn ($n) => $n !== '')
             ->toArray();
+
+        foreach ($childrenNuips as $nuip) {
+            if (in_array($nuip, $pathSegments, true)) {
+                return true;
+            }
+        }
 
         // Si es estudiante, permitir también los documentos de sus padres/acudientes vinculados
         $parentsNuips = DB::table('usuario_has_child')
             ->join('usuarios', 'usuarios.id', '=', 'usuario_has_child.parent_id')
-            ->where('usuario_has_child.child_id', $usuarioActual->getAuthIdentifier())
+            ->where('usuario_has_child.child_id', $userId)
             ->pluck('usuarios.nuip')
             ->map(fn ($n) => trim((string) $n))
             ->filter(fn ($n) => $n !== '')
             ->toArray();
 
-        $allowedNuips = array_merge($allowedNuips, $childrenNuips, $parentsNuips);
-        $pathSegments = explode('/', $cleanPath);
-
-        foreach ($allowedNuips as $nuip) {
-            if ($nuip !== '' && in_array($nuip, $pathSegments, true)) {
+        foreach ($parentsNuips as $nuip) {
+            if (in_array($nuip, $pathSegments, true)) {
                 return true;
             }
         }

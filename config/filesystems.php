@@ -15,7 +15,7 @@ return [
 
     'default' => env('FILESYSTEM_DISK', 'local'),
 
-    'documentos_disk' => env('DOCUMENTOS_DISK', 'documentos'),
+    'documentos_disk' => env('DOCUMENTOS_DISK') ?: 'documentos',
 
     /*
     |--------------------------------------------------------------------------
@@ -42,22 +42,24 @@ return [
 
         'documentos' => [
             'driver' => 'local',
-            'root' => env('DOCUMENTOS_ROOT', storage_path('app/private')),
+            'root' => env('DOCUMENTOS_ROOT') ?: storage_path('app/private'),
             'visibility' => 'private',
-            'serve' => true,
+            'serve' => false,
             'throw' => false,
             'report' => false,
         ],
 
         'documentos_s3' => [
             'driver' => 's3',
-            'key' => env('DOCUMENTOS_AWS_ACCESS_KEY_ID', env('AWS_ACCESS_KEY_ID')),
-            'secret' => env('DOCUMENTOS_AWS_SECRET_ACCESS_KEY', env('AWS_SECRET_ACCESS_KEY')),
-            'region' => env('DOCUMENTOS_AWS_DEFAULT_REGION', env('AWS_DEFAULT_REGION')),
-            'bucket' => env('DOCUMENTOS_AWS_BUCKET', env('AWS_BUCKET')),
-            'url' => env('DOCUMENTOS_AWS_URL', env('AWS_URL')),
-            'endpoint' => env('DOCUMENTOS_AWS_ENDPOINT', env('AWS_ENDPOINT')),
-            'use_path_style_endpoint' => env('DOCUMENTOS_AWS_USE_PATH_STYLE_ENDPOINT', env('AWS_USE_PATH_STYLE_ENDPOINT', false)),
+            'key' => env('DOCUMENTOS_AWS_ACCESS_KEY_ID') ?: env('AWS_ACCESS_KEY_ID'),
+            'secret' => env('DOCUMENTOS_AWS_SECRET_ACCESS_KEY') ?: env('AWS_SECRET_ACCESS_KEY'),
+            'region' => env('DOCUMENTOS_AWS_DEFAULT_REGION') ?: env('AWS_DEFAULT_REGION'),
+            'bucket' => env('DOCUMENTOS_AWS_BUCKET') ?: env('AWS_BUCKET'),
+            'url' => env('DOCUMENTOS_AWS_URL') ?: env('AWS_URL'),
+            'endpoint' => env('DOCUMENTOS_AWS_ENDPOINT') ?: env('AWS_ENDPOINT'),
+            'use_path_style_endpoint' => in_array(env('DOCUMENTOS_AWS_USE_PATH_STYLE_ENDPOINT'), [null, ''], true)
+                ? (bool) env('AWS_USE_PATH_STYLE_ENDPOINT', false)
+                : filter_var(env('DOCUMENTOS_AWS_USE_PATH_STYLE_ENDPOINT'), FILTER_VALIDATE_BOOLEAN),
             'visibility' => 'private',
             'throw' => false,
             'report' => false,
