@@ -5,6 +5,7 @@ namespace Tests\Unit\Services;
 use App\Exports\InformeMateriasReprobadasExport;
 use App\Http\Controllers\administrador\informesController;
 use App\Livewire\Pages\Administrador\InformeMaterias;
+use App\Models\Materia;
 use App\Models\Usuario;
 use App\Services\CambiarGradoUsuarioService;
 use App\Services\ExportDataService;
@@ -18,6 +19,7 @@ use Maatwebsite\Excel\Facades\Excel;
 use RecursiveDirectoryIterator;
 use RecursiveIteratorIterator;
 use Tests\TestCase;
+use Throwable;
 
 /**
  * Tests de equivalencia y regresión para InformeNotasService y eliminación de
@@ -32,6 +34,7 @@ class InformeNotasServiceTest extends TestCase
 
     protected function tearDown(): void
     {
+        DB::disableQueryLog();
         Carbon::setTestNow();
         Auth::logout();
         parent::tearDown();
@@ -195,14 +198,22 @@ class InformeNotasServiceTest extends TestCase
         $this->assertSame($desdeServiceReprobados, $desdeControllerReprobados);
         $this->assertSame(3, $controller->materiasParaInforme);
 
-        // 3. Filtro por base_materia específica
+        // 3. Reutilizar misma instancia del controlador cambiando de 'reprobados' a 'materia' y valor no-string (true)
         $desdeServicePorMateria = $informeService->generarInforme($gradoId, $grupoId, $mat3['base_id'], $periodoId, 'materia', true);
         $desdeControllerPorMateria = $controller->generarInforme($gradoId, $grupoId, $mat3['base_id'], $periodoId, 'materia', true);
         $this->assertCount(1, $desdeServicePorMateria);
         $this->assertSame($desdeServicePorMateria, $desdeControllerPorMateria);
+        $this->assertSame(1, $controller->materiasParaInforme);
         $this->assertSame($mat3['nombre'], $desdeServicePorMateria[0]['materias'][0]['materia']);
 
-        // 4. Componente Livewire InformeMaterias coincide exactamente con InformeNotasService
+        // Comparación estricta en controlador: true != 'reprobados' (consistente con InformeNotasService)
+        $controller->generarInforme($gradoId, $grupoId, null, $periodoId, 'reprobados', true);
+        $this->assertSame(3, $controller->materiasParaInforme);
+        $desdeControllerTipoBool = $controller->generarInforme($gradoId, $grupoId, null, $periodoId, true, true);
+        $this->assertSame(1, $controller->materiasParaInforme);
+        $this->assertSame($desdeServiceMateria, $desdeControllerTipoBool);
+
+        // 4. Componente Livewire InformeMaterias coincide exactamente con InformeNotasService y maneja exportación vacía
         Excel::fake();
 
         $livewire = Livewire::test(InformeMaterias::class)
@@ -219,9 +230,22 @@ class InformeNotasServiceTest extends TestCase
             '/^informe_reprobados_\d{8}_\d{6}\.csv$/',
             fn (InformeMateriasReprobadasExport $export): bool => count($export->array()) === 4
         );
+
+        // Exportación vacía en Livewire actualiza mensaje y no dispara nueva descarga
+        $livewireVacio = Livewire::test(InformeMaterias::class)
+            ->set('gradoSelected', '999999')
+            ->set('grupoSelected', '999999')
+            ->set('periodoSelected', (string) $periodoId)
+            ->call('exportar', 'xlsx');
+
+        $this->assertSame([], $livewireVacio->get('informe'));
+        $this->assertSame(
+            'No hay información disponible para exportar con los filtros seleccionados.',
+            $livewireVacio->get('informeMessage')
+        );
     }
 
-    public function test_informe_notas_service_maneja_acumulado_incluir_periodo_actual_y_casos_vacios(): void
+    public function test_informe_notas_service_maneja_acumulado_incluir_periodo_actual_fallback_cerrado_y_casos_vacios(): void
     {
         $profesorId = $this->createUsuario('prof_b3_acc', 'Docente');
         $this->assignRoleByName($profesorId, 'profesor');
@@ -273,6 +297,7 @@ class InformeNotasServiceTest extends TestCase
         $service = app(InformeNotasService::class);
         $controller = new informesController;
 
+        // 1. Con período activo (fecha_fin > now()): incluirPeriodoActual true vs false
         $conActual = $service->generarInforme($gradoId, $grupoId, $mat['base_id'], null, 'materia', true);
         $sinActual = $service->generarInforme($gradoId, $grupoId, $mat['base_id'], null, 'materia', false);
 
@@ -281,12 +306,34 @@ class InformeNotasServiceTest extends TestCase
         $this->assertSame(4.0, (float) $sinActual[0]['materias'][0]['promedio']);
         $this->assertSame($sinActual, $controller->generarInforme($gradoId, $grupoId, $mat['base_id'], null, 'materia', false));
 
-        // Periodo inválido o filtros sin coincidencias retornan []
+        // Livewire InformeMaterias con incluirPeriodoActual = '0' coincide exactamente
+        $livewireSinActual = Livewire::test(InformeMaterias::class)
+            ->set('gradoSelected', (string) $gradoId)
+            ->set('grupoSelected', (string) $grupoId)
+            ->set('materiaSelected', (string) $mat['base_id'])
+            ->set('periodoSelected', '')
+            ->set('incluirPeriodoActual', '0')
+            ->call('getInforme');
+
+        $this->assertSame($sinActual, $livewireSinActual->get('informe'));
+
+        // 2. Rama fallback cuando TODOS los períodos ya finalizaron (orderBy('id', 'desc')->first() = $p2)
+        Carbon::setTestNow(Carbon::create(2035, 10, 1, 12, 0, 0));
+
+        $fallbackConActual = $service->generarInforme($gradoId, $grupoId, $mat['base_id'], null, 'materia', true);
+        $fallbackSinActual = $service->generarInforme($gradoId, $grupoId, $mat['base_id'], null, 'materia', false);
+
+        $this->assertSame([], $fallbackConActual);
+        $this->assertCount(1, $fallbackSinActual);
+        $this->assertSame(4.0, (float) $fallbackSinActual[0]['materias'][0]['promedio']);
+        $this->assertSame($fallbackSinActual, $controller->generarInforme($gradoId, $grupoId, $mat['base_id'], null, 'materia', false));
+
+        // 3. Periodo inválido o filtros sin coincidencias retornan []
         $this->assertSame([], $service->generarInforme($gradoId, $grupoId, null, -1, 'materia', true));
         $this->assertSame([], $service->generarInforme(999999, 999999, null, $p1, 'materia', true));
     }
 
-    public function test_cambiar_grado_usuario_service_migra_notas_promovidas_sin_controlador_ni_sesion(): void
+    public function test_cambiar_grado_usuario_service_migra_multiples_actividades_en_un_solo_lote_sin_sesion(): void
     {
         Auth::logout();
         $this->assertNull(Auth::user());
@@ -304,7 +351,7 @@ class InformeNotasServiceTest extends TestCase
         $matOld = $this->createMateriaForGradoGrupo($profesorId, $gradoOld, $grupoOld, 'LenguajePromo');
         $matNew = $this->createMateriaForGradoGrupo($profesorId, $gradoNew, $grupoNew, 'LenguajePromo', $matOld['base_id']);
 
-        // 2 competencias en cada materia (verifica también alineación de índices ->values() en actividadesNew)
+        // 2 competencias × 2 actividades cada una (verifica alineación ->values() y múltiples actividades por competencia)
         $compOld1 = $this->createCompetencia($profesorId, $periodoId, 40);
         $compOld2 = $this->createCompetencia($profesorId, $periodoId, 60);
         $this->attachCompetenciaToMateria($matOld['id'], $compOld1);
@@ -315,13 +362,17 @@ class InformeNotasServiceTest extends TestCase
         $this->attachCompetenciaToMateria($matNew['id'], $compNew1);
         $this->attachCompetenciaToMateria($matNew['id'], $compNew2);
 
-        $actOld1 = $this->createActividad($tipoNotaId, $matOld['id'], $compOld1, $periodoId);
-        $actOld2 = $this->createActividad($tipoNotaId, $matOld['id'], $compOld2, $periodoId);
+        $actOld1A = $this->createActividad($tipoNotaId, $matOld['id'], $compOld1, $periodoId);
+        $actOld1B = $this->createActividad($tipoNotaId, $matOld['id'], $compOld1, $periodoId);
+        $actOld2A = $this->createActividad($tipoNotaId, $matOld['id'], $compOld2, $periodoId);
+        $actOld2B = $this->createActividad($tipoNotaId, $matOld['id'], $compOld2, $periodoId);
 
-        $actNew1 = $this->createActividad($tipoNotaId, $matNew['id'], $compNew1, $periodoId);
-        $actNew2 = $this->createActividad($tipoNotaId, $matNew['id'], $compNew2, $periodoId);
+        $actNew1A = $this->createActividad($tipoNotaId, $matNew['id'], $compNew1, $periodoId);
+        $actNew1B = $this->createActividad($tipoNotaId, $matNew['id'], $compNew1, $periodoId);
+        $actNew2A = $this->createActividad($tipoNotaId, $matNew['id'], $compNew2, $periodoId);
+        $actNew2B = $this->createActividad($tipoNotaId, $matNew['id'], $compNew2, $periodoId);
 
-        // Matricular en grado anterior y asignar notas en grado anterior
+        // Matricular en grado anterior y asignar notas en las 4 actividades
         DB::table('usuario_grado')->insert([
             'usuario_id' => $estudianteId,
             'grado_id' => $gradoOld,
@@ -330,14 +381,30 @@ class InformeNotasServiceTest extends TestCase
             'updated_at' => now(),
         ]);
 
-        $this->createNota($estudianteId, $actOld1, 8.0);
-        $this->createNota($estudianteId, $actOld2, 5.0);
+        $this->createNota($estudianteId, $actOld1A, 8.0);
+        $this->createNota($estudianteId, $actOld1B, 6.0);
+        $this->createNota($estudianteId, $actOld2A, 5.0);
+        $this->createNota($estudianteId, $actOld2B, 7.0);
 
         // Pre-existencia de nota en destino con observación: debe preservar observación y actualizar valor
-        $this->createNota($estudianteId, $actNew1, 2.0, 'Obs previa');
+        $this->createNota($estudianteId, $actNew1A, 2.0, 'Obs previa');
+
+        DB::flushQueryLog();
+        DB::enableQueryLog();
 
         $service = app(CambiarGradoUsuarioService::class);
         $service->changeGradeUser($estudianteId, $gradoOld, $grupoOld, $gradoNew, $grupoNew, $periodoId);
+
+        $queries = DB::getQueryLog();
+        DB::disableQueryLog();
+
+        // Verificar que notas_finales_materias se recalculó/upserteó UNA sola vez para toda la promoción (no 1 vez por competencia)
+        $upsertsMaterias = array_filter($queries, static function (array $entry): bool {
+            $sql = strtolower($entry['query'] ?? '');
+
+            return str_contains($sql, 'insert into `notas_finales_materias`');
+        });
+        $this->assertCount(1, $upsertsMaterias);
 
         // 1. Usuario actualizado al nuevo grado y grupo
         $usuarioGrado = DB::table('usuario_grado')->where('usuario_id', $estudianteId)->first();
@@ -345,27 +412,25 @@ class InformeNotasServiceTest extends TestCase
         $this->assertSame($gradoNew, (int) $usuarioGrado->grado_id);
         $this->assertSame($grupoNew, (int) $usuarioGrado->grupo_id);
 
-        // 2. Notas migradas en destino preservando observación existente
-        $notaDest1 = DB::table('notas')
+        // 2. Las 4 notas migradas en destino preservando observación existente en actNew1A
+        $notasDestino = DB::table('notas')
             ->where('estudiante_id', $estudianteId)
-            ->where('actividad_id', $actNew1)
-            ->first();
-        $notaDest2 = DB::table('notas')
-            ->where('estudiante_id', $estudianteId)
-            ->where('actividad_id', $actNew2)
-            ->first();
+            ->whereIn('actividad_id', [$actNew1A, $actNew1B, $actNew2A, $actNew2B])
+            ->get()
+            ->keyBy('actividad_id');
 
-        $this->assertNotNull($notaDest1);
-        $this->assertNotNull($notaDest2);
-        $this->assertSame(8.0, (float) $notaDest1->valor);
-        $this->assertSame('Obs previa', $notaDest1->observacion);
-        $this->assertSame(5.0, (float) $notaDest2->valor);
-        $this->assertNull($notaDest2->observacion);
+        $this->assertCount(4, $notasDestino);
+        $this->assertSame(8.0, (float) $notasDestino[$actNew1A]->valor);
+        $this->assertSame('Obs previa', $notasDestino[$actNew1A]->observacion);
+        $this->assertSame(6.0, (float) $notasDestino[$actNew1B]->valor);
+        $this->assertNull($notasDestino[$actNew1B]->observacion);
+        $this->assertSame(5.0, (float) $notasDestino[$actNew2A]->valor);
+        $this->assertSame(7.0, (float) $notasDestino[$actNew2B]->valor);
 
-        // 3. Notas finales recalculadas por NotaFinalService::updateNotasFinalesBatch:
-        // compNew1: tiene observación -> promedio excluye notas con observación -> 0.0
-        // compNew2: nota 5.0 sin observación * 60% = 3.0
-        // materia: 0.0 + 3.0 = 3.0
+        // 3. Notas finales recalculadas por NotaFinalService::persistNotasBatch:
+        // compNew1: actNew1A tiene observación (excluida), actNew1B=6.0 -> promedio=6.0 * 40% = 2.40
+        // compNew2: actNew2A=5.0, actNew2B=7.0 -> promedio=6.0 * 60% = 3.60
+        // materia: 2.40 + 3.60 = 6.00
         $nfComp1 = DB::table('notas_finales_competencias')
             ->where('estudiante_id', $estudianteId)
             ->where('materia_id', $matNew['id'])
@@ -382,19 +447,131 @@ class InformeNotasServiceTest extends TestCase
             ->where('periodo_id', $periodoId)
             ->value('nota_final');
 
-        $this->assertSame(0.0, (float) $nfComp1);
-        $this->assertSame(3.0, (float) $nfComp2);
-        $this->assertSame(3.0, (float) $nfMateria);
+        $this->assertSame(2.4, (float) $nfComp1);
+        $this->assertSame(3.6, (float) $nfComp2);
+        $this->assertSame(6.0, (float) $nfMateria);
     }
 
-    public function test_no_existen_instancias_directas_new_controller_en_servicios_ni_livewire(): void
+    public function test_cambiar_grado_usuario_service_revierte_atomicamente_promocion_ante_error_en_lote(): void
+    {
+        Auth::logout();
+
+        $profesorId = $this->createUsuario('prof_b3_rb', 'Docente');
+        $estudianteId = $this->createUsuario('est_b3_rb', 'Rollback');
+        $this->assignRoleByName($estudianteId, 'estudiante');
+
+        $periodoId = $this->createPeriodo('TEST_B3_RB_'.uniqid('', true));
+        $tipoNotaId = $this->createTipoNota();
+
+        [$gradoOld, $grupoOld] = $this->createGradoAndGrupo('RB_OLD');
+        [$gradoNew, $grupoNew] = $this->createGradoAndGrupo('RB_NEW');
+
+        $matOld = $this->createMateriaForGradoGrupo($profesorId, $gradoOld, $grupoOld, 'ArteRollback');
+        $matNew = $this->createMateriaForGradoGrupo($profesorId, $gradoNew, $grupoNew, 'ArteRollback', $matOld['base_id']);
+
+        $compOld1 = $this->createCompetencia($profesorId, $periodoId, 50);
+        $compOld2 = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($matOld['id'], $compOld1);
+        $this->attachCompetenciaToMateria($matOld['id'], $compOld2);
+
+        $compNew1 = $this->createCompetencia($profesorId, $periodoId, 50);
+        $compNew2 = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($matNew['id'], $compNew1);
+        $this->attachCompetenciaToMateria($matNew['id'], $compNew2);
+
+        $actOld1 = $this->createActividad($tipoNotaId, $matOld['id'], $compOld1, $periodoId);
+        $actOld2 = $this->createActividad($tipoNotaId, $matOld['id'], $compOld2, $periodoId);
+        $actNew1 = $this->createActividad($tipoNotaId, $matNew['id'], $compNew1, $periodoId);
+        $actNew2 = $this->createActividad($tipoNotaId, $matNew['id'], $compNew2, $periodoId);
+
+        DB::table('usuario_grado')->insert([
+            'usuario_id' => $estudianteId,
+            'grado_id' => $gradoOld,
+            'grupo_id' => $grupoOld,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        $this->createNota($estudianteId, $actOld1, 9.0);
+        $this->createNota($estudianteId, $actOld2, 7.5);
+
+        $materiasCurrent = Materia::with([
+            'competencias',
+            'actividades' => function ($query) use ($periodoId, $estudianteId) {
+                $query->with(['notas' => function ($q) use ($estudianteId) {
+                    $q->where('estudiante_id', $estudianteId);
+                }]);
+                $query->where('periodo_id', $periodoId);
+            },
+        ])->where('id', $matOld['id'])->get();
+
+        $materiasNew = Materia::with([
+            'competencias',
+            'actividades' => function ($query) use ($periodoId) {
+                $query->where('periodo_id', $periodoId);
+            },
+        ])->where('id', $matNew['id'])->get();
+
+        // Corromper la actividad de la 2da competencia en memoria con un ID inexistente para provocar fallo SQL/FK
+        $actividadFalla = $materiasNew->first()->actividades->firstWhere('id', $actNew2);
+        $this->assertNotNull($actividadFalla);
+        $actividadFalla->id = 999999999;
+
+        $service = app(CambiarGradoUsuarioService::class);
+        $thrown = false;
+
+        try {
+            $service->changeGradePromotedUser($estudianteId, $materiasNew, $materiasCurrent, $periodoId, $gradoNew, $grupoNew);
+        } catch (Throwable) {
+            $thrown = true;
+        }
+
+        $this->assertTrue($thrown, 'Se esperaba una excepción al fallar la persistencia del lote promovido.');
+
+        // Ninguna nota de la primera competencia debió quedar confirmada en destino
+        $this->assertSame(
+            0,
+            DB::table('notas')
+                ->where('estudiante_id', $estudianteId)
+                ->whereIn('actividad_id', [$actNew1, $actNew2])
+                ->count()
+        );
+        $this->assertSame(
+            0,
+            DB::table('notas_finales_competencias')
+                ->where('estudiante_id', $estudianteId)
+                ->where('materia_id', $matNew['id'])
+                ->count()
+        );
+        $this->assertSame(
+            0,
+            DB::table('notas_finales_materias')
+                ->where('estudiante_id', $estudianteId)
+                ->where('materia_id', $matNew['id'])
+                ->count()
+        );
+
+        // El grado del estudiante debió permanecer intacto en el origen
+        $usuarioGrado = DB::table('usuario_grado')->where('usuario_id', $estudianteId)->first();
+        $this->assertSame($gradoOld, (int) $usuarioGrado->grado_id);
+        $this->assertSame($grupoOld, (int) $usuarioGrado->grupo_id);
+    }
+
+    public function test_no_existen_instancias_directas_new_controller_en_capas_no_controlador(): void
     {
         $directories = [
             app_path('Services'),
             app_path('Livewire'),
+            app_path('Jobs'),
+            app_path('Console'),
+            app_path('Exports'),
         ];
 
         foreach ($directories as $directory) {
+            if (! is_dir($directory)) {
+                continue;
+            }
+
             $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($directory));
             foreach ($iterator as $file) {
                 if (! $file->isFile() || $file->getExtension() !== 'php') {
@@ -402,9 +579,11 @@ class InformeNotasServiceTest extends TestCase
                 }
 
                 $content = (string) file_get_contents($file->getPathname());
+                $codeWithoutComments = $this->stripPhpComments($content);
+
                 $this->assertSame(
                     0,
-                    preg_match('/\bnew\s+[A-Za-z0-9_\\\\]*Controller\b/i', $content),
+                    preg_match('/\bnew\s+[A-Za-z0-9_\\\\]*Controller\b/i', $codeWithoutComments),
                     "Instancia directa de Controller detectada en {$file->getPathname()}"
                 );
             }
@@ -412,11 +591,30 @@ class InformeNotasServiceTest extends TestCase
 
         // Ninguna llamada global a env() en los servicios de informes
         foreach ([app_path('Services/InformeNotasService.php'), app_path('Services/ExportDataService.php')] as $path) {
+            $codeWithoutComments = $this->stripPhpComments((string) file_get_contents($path));
+
             $this->assertSame(
                 0,
-                preg_match('/(?<!->|::)\benv\s*\(/', (string) file_get_contents($path)),
+                preg_match('/(?<!->|::)\benv\s*\(/', $codeWithoutComments),
                 "Unexpected global env() call in {$path}"
             );
         }
+    }
+
+    private function stripPhpComments(string $source): string
+    {
+        $output = '';
+        foreach (token_get_all($source) as $token) {
+            if (is_array($token)) {
+                if ($token[0] === T_COMMENT || $token[0] === T_DOC_COMMENT) {
+                    continue;
+                }
+                $output .= $token[1];
+            } else {
+                $output .= $token;
+            }
+        }
+
+        return $output;
     }
 }

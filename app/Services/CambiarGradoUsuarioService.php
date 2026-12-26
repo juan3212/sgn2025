@@ -11,10 +11,17 @@ use App\Models\NotaRecuperacion;
 use App\Models\UsuarioGrado;
 use Illuminate\Support\Facades\DB;
 
+/**
+ * Servicio de dominio para cambio de grado/grupo y promoción de estudiantes.
+ *
+ * Seguridad y límites de responsabilidad:
+ * - Este servicio puede ejecutarse en contexto CLI/colas (p. ej. `ChangeGradeImport` desde
+ *   `ImportarArchivoJob`), donde no existe sesión HTTP autenticada (`Auth::user()`).
+ * - La autorización administrativa (p. ej. middleware `permission:administrar usuarios` en
+ *   `usuarios/import-grades`) y la validación de entrada son responsabilidad exclusiva del invocador.
+ */
 class CambiarGradoUsuarioService
 {
-    private const UPSERT_CHUNK_SIZE = 500;
-
     public function __construct()
     {
         //
@@ -291,10 +298,18 @@ class CambiarGradoUsuarioService
         }
     }
 
+    /**
+     * Migra notas equivalentes y promueve al estudiante a un grado diferente de forma atómica.
+     *
+     * Persiste el lote completo mediante `NotaFinalService::persistNotasBatch()` (sin depender de
+     * controladores HTTP ni de sesión autenticada) junto con `changeGrade()` dentro de una única
+     * transacción, recalculando notas finales una sola vez por promoción.
+     */
     public function changeGradePromotedUser($usuarioId, $materiasNew, $materiasCurrent, $periodo, $nuevoGrado, $nuevoCurso)
     {
+        $notasPromovidas = [];
 
-        $materiasNew->each(function ($materiaNew) use ($periodo, $materiasCurrent) {
+        $materiasNew->each(function ($materiaNew) use ($periodo, $materiasCurrent, &$notasPromovidas) {
             $materia = $materiasCurrent->firstWhere('materia_id', $materiaNew->materia_id);
             if ($materia) {
                 $competencias = $materia->competencias->where('periodo_id', $periodo)->sortBy('competencia_id')->values()->toArray();
@@ -309,16 +324,12 @@ class CambiarGradoUsuarioService
 
                         if ($sameActividades) {
                             $notas = $actividades->pluck('notas')->values()->flatten()->toArray();
-                            $notasPush = array_map(function ($nota, $index) use ($actividadesNew) {
-                                $notaObject = [];
-                                $notaObject['actividad_id'] = $actividadesNew[$index]->id;
-                                $notaObject['estudiante_id'] = $nota['estudiante_id'];
-                                $notaObject['valor'] = $nota['valor'];
-
-                                return $notaObject;
-                            }, $notas, array_keys($notas));
-                            if ($notas) {
-                                $this->guardarNotasPromovidas($notasPush);
+                            foreach ($notas as $notaIndex => $nota) {
+                                $notasPromovidas[] = [
+                                    'actividad_id' => $actividadesNew[$notaIndex]->id,
+                                    'estudiante_id' => $nota['estudiante_id'],
+                                    'valor' => $nota['valor'],
+                                ];
                             }
                         }
                     }
@@ -327,49 +338,14 @@ class CambiarGradoUsuarioService
             }
         });
 
-        $this->changeGrade($usuarioId, $nuevoGrado, $nuevoCurso);
-    }
-
-    /**
-     * Persiste en lote las notas migradas y recalcula notas finales sin depender de controladores HTTP.
-     *
-     * @param  array<int, array{estudiante_id: int|string, actividad_id: int|string, valor: int|float|string}>  $notas
-     */
-    private function guardarNotasPromovidas(array $notas): void
-    {
-        $notasPorClave = [];
-        foreach ($notas as $nota) {
-            $estudianteId = (int) $nota['estudiante_id'];
-            $actividadId = (int) $nota['actividad_id'];
-            $key = "{$estudianteId}:{$actividadId}";
-
-            $notasPorClave[$key] = [
-                'estudiante_id' => $estudianteId,
-                'actividad_id' => $actividadId,
-                'valor' => $nota['valor'],
-            ];
-        }
-
-        $notasRows = array_values($notasPorClave);
-        if ($notasRows === []) {
-            return;
-        }
-
-        usort($notasRows, static function (array $a, array $b): int {
-            return ($a['estudiante_id'] <=> $b['estudiante_id'])
-                ?: ($a['actividad_id'] <=> $b['actividad_id']);
-        });
-
-        DB::transaction(function () use ($notasRows): void {
-            foreach (array_chunk($notasRows, self::UPSERT_CHUNK_SIZE) as $chunk) {
-                DB::table('notas')->upsert(
-                    $chunk,
-                    ['estudiante_id', 'actividad_id'],
-                    ['valor'],
+        DB::transaction(function () use ($notasPromovidas, $usuarioId, $nuevoGrado, $nuevoCurso): void {
+            if ($notasPromovidas !== []) {
+                NotaFinalService::persistNotasBatch(
+                    NotaFinalService::normalizeNotasBatch($notasPromovidas),
                 );
             }
 
-            NotaFinalService::updateNotasFinalesBatch($notasRows);
+            $this->changeGrade($usuarioId, $nuevoGrado, $nuevoCurso);
         });
     }
 

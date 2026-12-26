@@ -20,7 +20,7 @@ class InformeNotasService
         $grupo = null,
         $materia = null,
         $periodoId = null,
-        ?string $tipoInforme = 'reprobados',
+        string $tipoInforme = 'reprobados',
         bool $incluirPeriodoActual = true,
     ): array {
         $materiasParaInforme = $tipoInforme === 'reprobados' ? 3 : 1;

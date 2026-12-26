@@ -8,7 +8,6 @@ use App\Models\Usuario;
 use App\Models\Nota;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Validator;
-use Illuminate\Support\Facades\DB;
 use App\Models\Materia;
 use App\Services\NotaFinalService;
 
@@ -16,8 +15,6 @@ class notasActividadesController extends Controller
 {
     //
     private const MAX_BATCH_SIZE = 2000;
-
-    private const UPSERT_CHUNK_SIZE = 500;
 
     public $materia_id;
     public $competencia_id;
@@ -175,35 +172,7 @@ class notasActividadesController extends Controller
             );
         }
 
-        $notasPorClave = [];
-        foreach ($request->notas as $nota) {
-            $estudianteId = (int) $nota["estudiante_id"];
-            $actividadId = (int) $nota["actividad_id"];
-            $key = "{$estudianteId}:{$actividadId}";
-            $hasObservacion = array_key_exists("observacion", $nota);
-
-            if (isset($notasPorClave[$key])) {
-                $notasPorClave[$key]["valor"] = $nota["valor"];
-                if ($hasObservacion) {
-                    $notasPorClave[$key]["has_observacion"] = true;
-                    $notasPorClave[$key]["observacion"] = $nota["observacion"];
-                }
-            } else {
-                $notasPorClave[$key] = [
-                    "estudiante_id" => $estudianteId,
-                    "actividad_id" => $actividadId,
-                    "valor" => $nota["valor"],
-                    "has_observacion" => $hasObservacion,
-                    "observacion" => $hasObservacion ? $nota["observacion"] : null,
-                ];
-            }
-        }
-
-        $notasRows = array_values($notasPorClave);
-        usort($notasRows, static function (array $a, array $b): int {
-            return ($a["estudiante_id"] <=> $b["estudiante_id"])
-                ?: ($a["actividad_id"] <=> $b["actividad_id"]);
-        });
+        $notasRows = NotaFinalService::normalizeNotasBatch($request->notas);
 
         $authError = NotaFinalService::authorizeNotasPayload(
             $user,
@@ -222,48 +191,7 @@ class notasActividadesController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($notasRows): void {
-                if ($notasRows === []) {
-                    return;
-                }
-
-                $rowsConObservacion = [];
-                $rowsSinObservacion = [];
-                foreach ($notasRows as $row) {
-                    if ($row["has_observacion"]) {
-                        $rowsConObservacion[] = [
-                            "estudiante_id" => $row["estudiante_id"],
-                            "actividad_id" => $row["actividad_id"],
-                            "valor" => $row["valor"],
-                            "observacion" => $row["observacion"],
-                        ];
-                    } else {
-                        $rowsSinObservacion[] = [
-                            "estudiante_id" => $row["estudiante_id"],
-                            "actividad_id" => $row["actividad_id"],
-                            "valor" => $row["valor"],
-                        ];
-                    }
-                }
-
-                foreach (array_chunk($rowsConObservacion, self::UPSERT_CHUNK_SIZE) as $chunk) {
-                    DB::table("notas")->upsert(
-                        $chunk,
-                        ["estudiante_id", "actividad_id"],
-                        ["valor", "observacion"],
-                    );
-                }
-
-                foreach (array_chunk($rowsSinObservacion, self::UPSERT_CHUNK_SIZE) as $chunk) {
-                    DB::table("notas")->upsert(
-                        $chunk,
-                        ["estudiante_id", "actividad_id"],
-                        ["valor"],
-                    );
-                }
-
-                NotaFinalService::updateNotasFinalesBatch($notasRows);
-            });
+            NotaFinalService::persistNotasBatch($notasRows);
 
             return response()->json([
                 "success" => true,

@@ -12,17 +12,13 @@ use Maatwebsite\Excel\Facades\Excel;
 
 class informesController extends Controller
 {
+    //
     public $grado;
-
     public $grupo;
-
     public $materia;
-
     public $periodoId;
-
     public $tipoInformeAllowed = ['reprobados', 'materias'];
-
-    public $materiasParaInforme = 1; // cantidad de materias perdidas con las que reprueba o genera informe
+    public $materiasParaInforme = 1; //cantidad de materias perdidas con las que reprueba o genera informe
 
     private ?InformeNotasService $informeNotasService;
 
@@ -33,26 +29,26 @@ class informesController extends Controller
 
     public function generarInforme($grado = null, $grupo = null, $materia = null, $periodoId = null, $tipoInforme = 'reprobados', $incluirPeriodoActual = true)
     {
+        $tipoInformeNormalizado = (string) $tipoInforme;
+
         $this->grado = $grado;
         $this->grupo = $grupo;
         $this->materia = $materia;
         $this->periodoId = $periodoId;
-        $this->materiasParaInforme = $tipoInforme == 'reprobados' ? 3 : 1;
+        $this->materiasParaInforme = $tipoInformeNormalizado === 'reprobados' ? 3 : 1;
 
         return ($this->informeNotasService ?? app(InformeNotasService::class))->generarInforme(
             $grado,
             $grupo,
             $materia,
             $periodoId,
-            (string) $tipoInforme,
+            $tipoInformeNormalizado,
             (bool) $incluirPeriodoActual,
         );
     }
 
-    public function informeFacturacionElectronica()
-    {
+    public function informeFacturacionElectronica(){
         $resultados = $this->getFacturacionQuery()->get();
-
         return datatables()->of($resultados)->make(true);
     }
 
@@ -64,7 +60,6 @@ class informesController extends Controller
     public function exportarFacturacion()
     {
         $query = $this->getFacturacionQuery();
-
         return Excel::download(new FacturacionExport($query), 'facturacion_electronica.xlsx');
     }
 

@@ -140,6 +140,108 @@ class NotaFinalService
     }
 
     /**
+     * Normaliza, deduplica por clave (estudiante_id, actividad_id) y ordena de forma determinista
+     * un lote de notas antes de autorización y persistencia.
+     *
+     * Contrato de `observacion`:
+     * - Si la clave `observacion` está presente en cualquier ítem de la misma clave, prevalece
+     *   el último valor explícito (`has_observacion = true`).
+     * - Si se omite, `has_observacion = false` para preservar cualquier observación existente en BD.
+     *
+     * @param  array<int, array{estudiante_id: int|string, actividad_id: int|string, valor: int|float|string, observacion?: ?string}>  $notas
+     * @return array<int, array{estudiante_id: int, actividad_id: int, valor: int|float|string, has_observacion: bool, observacion: ?string}>
+     */
+    public static function normalizeNotasBatch(array $notas): array
+    {
+        $notasPorClave = [];
+        foreach ($notas as $nota) {
+            $estudianteId = (int) $nota['estudiante_id'];
+            $actividadId = (int) $nota['actividad_id'];
+            $key = "{$estudianteId}:{$actividadId}";
+            $hasObservacion = array_key_exists('observacion', $nota);
+
+            if (isset($notasPorClave[$key])) {
+                $notasPorClave[$key]['valor'] = $nota['valor'];
+                if ($hasObservacion) {
+                    $notasPorClave[$key]['has_observacion'] = true;
+                    $notasPorClave[$key]['observacion'] = $nota['observacion'];
+                }
+            } else {
+                $notasPorClave[$key] = [
+                    'estudiante_id' => $estudianteId,
+                    'actividad_id' => $actividadId,
+                    'valor' => $nota['valor'],
+                    'has_observacion' => $hasObservacion,
+                    'observacion' => $hasObservacion ? $nota['observacion'] : null,
+                ];
+            }
+        }
+
+        $notasRows = array_values($notasPorClave);
+        usort($notasRows, static function (array $a, array $b): int {
+            return ($a['estudiante_id'] <=> $b['estudiante_id'])
+                ?: ($a['actividad_id'] <=> $b['actividad_id']);
+        });
+
+        return $notasRows;
+    }
+
+    /**
+     * Persiste en lote las notas normalizadas en `notas` y recalcula una sola vez
+     * `notas_finales_competencias` y `notas_finales_materias` dentro de una transacción.
+     *
+     * La autorización y validación de negocio deben verificarse antes de invocar este método.
+     *
+     * @param  array<int, array{estudiante_id: int, actividad_id: int, valor: int|float|string, has_observacion?: bool, observacion?: ?string}>  $notasRows
+     */
+    public static function persistNotasBatch(array $notasRows): void
+    {
+        if ($notasRows === []) {
+            return;
+        }
+
+        DB::transaction(function () use ($notasRows): void {
+            $rowsConObservacion = [];
+            $rowsSinObservacion = [];
+
+            foreach ($notasRows as $row) {
+                if (! empty($row['has_observacion'])) {
+                    $rowsConObservacion[] = [
+                        'estudiante_id' => $row['estudiante_id'],
+                        'actividad_id' => $row['actividad_id'],
+                        'valor' => $row['valor'],
+                        'observacion' => $row['observacion'] ?? null,
+                    ];
+                } else {
+                    $rowsSinObservacion[] = [
+                        'estudiante_id' => $row['estudiante_id'],
+                        'actividad_id' => $row['actividad_id'],
+                        'valor' => $row['valor'],
+                    ];
+                }
+            }
+
+            foreach (array_chunk($rowsConObservacion, self::BATCH_CHUNK_SIZE) as $chunk) {
+                DB::table('notas')->upsert(
+                    $chunk,
+                    ['estudiante_id', 'actividad_id'],
+                    ['valor', 'observacion'],
+                );
+            }
+
+            foreach (array_chunk($rowsSinObservacion, self::BATCH_CHUNK_SIZE) as $chunk) {
+                DB::table('notas')->upsert(
+                    $chunk,
+                    ['estudiante_id', 'actividad_id'],
+                    ['valor'],
+                );
+            }
+
+            self::updateNotasFinalesBatch($notasRows);
+        });
+    }
+
+    /**
      * Recalcula y persiste en lote notas_finales_competencias y notas_finales_materias
      * una sola vez por cada (estudiante, materia, competencia) y (estudiante, materia, periodo)
      * afectados, manteniendo paridad exacta (incluyendo redondeo DECIMAL(8,2) en competencias)
