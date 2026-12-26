@@ -2,7 +2,7 @@
     <x-slot name="header">
     <div class="flex flex-wrap justify-between">
             <h2 class="font-semibold text-xl text-gray-800 leading-tight">
-                @can('administrar materias')
+                @can('create', \App\Models\Materia::class)
                 {{ __('MATERIAS: ') }}
                 @endcan
                 @if($grado && $grupo)
@@ -18,7 +18,7 @@
             <link rel="stylesheet" href="/js/Datatables/datatables.css">
             
 
-            @can('administrar materias')
+            @can('create', \App\Models\Materia::class)
             <x-botones-header :createRoute="'create-materia'"/>
             @endcan
         </div>
@@ -49,12 +49,12 @@
                 <table id="materias-table" class="display">
                     <thead>
                         <tr>
-                            @can('administrar materias')
+                            @can('create', \App\Models\Materia::class)
                             <th><input type="checkbox" id="select-all" class="form-checkbox h-5 w-5 text-blue-600"></th>
                             <th>ID</th>
                             @endcan
                             <th>Materia</th>
-                            @can('administrar materias')
+                            @can('create', \App\Models\Materia::class)
                             <th>Grado</th>
                             <th>Curso</th>
                             <th>Profesor</th>
@@ -62,7 +62,7 @@
                             @can('ver notas')
                             <th>Notas</th>
                             @endcan
-                            @can('administrar materias')
+                            @can('create', \App\Models\Materia::class)
                             <th>Intensidad horaria</th>
                             <th>Acciones</th> {{-- Columna opcional para acciones --}}
                             @endcan
@@ -89,12 +89,12 @@
                     scrollX: true,
                     ajax: "{{ route('materias.data') }}",
                     columns: [
-                        @can('administrar materias')
+                        @can('create', \App\Models\Materia::class)
                         {data: 'checkbox', name: 'checkbox', orderable: false, searchable: false},
                         {data: 'id', name: 'id'},
                         @endcan
                         {data: 'nombre_materia', name: 'nombre_materia'},
-                        @can('administrar materias')
+                        @can('create', \App\Models\Materia::class)
                         {data: 'grado', name: 'grados.grado'},
                         {data: 'grupo', name: 'grupos.grupo'},
                         {data: 'nombre', name: 'usuarios.nombre'},
@@ -102,7 +102,7 @@
                         @can('ver notas')
                         {data: 'notas', name: 'notas'},
                         @endcan
-                        @can('administrar materias')
+                        @can('create', \App\Models\Materia::class)
                         {data: 'intensidad_horaria', name: 'intensidad_horaria'},
                         {data: 'action', name: 'action', orderable: false, searchable: false}
                         @endcan
@@ -122,19 +122,25 @@
                 });
             });
 
-            const bulk = new Delete('materias-table', 'Materia');
+            @can('deleteAny', \App\Models\Materia::class)
+            const bulk = new Delete('materias-table', 'Materia', {
+                url: "{{ route('materias.bulk-destroy') }}",
+                method: 'POST',
+            });
+
+            const materiaDestroyUrlTemplate = "{{ route('materias.destroy', ['materia' => '__ID__']) }}";
 
             $('#materias-table').on('click', '.delete', function() {
                 const materiaId = $(this).data('id');
-               deleteResource({
-                    controllerName: 'Materias',
-                    resourceId: materiaId,
-                    onSuccessCallback:() => {
+                deleteResource({
+                    url: materiaDestroyUrlTemplate.replace('__ID__', materiaId),
+                    method: 'DELETE',
+                    onSuccessCallback: () => {
                         $('#materias-table').DataTable().ajax.reload();
                     }
-
                 });
             });
+            @endcan
 
     
         </script>

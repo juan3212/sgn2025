@@ -1,33 +1,42 @@
 export class Delete {
-    constructor(tableName, modelName) {
+    constructor(tableName, modelName, options = {}) {
         this.modelName = modelName;
         this.tableName = tableName;
+        this.url = options.url || '/bulk-delete';
+        this.method = options.method || 'POST';
+        this.useLegacyPayload = !options.url;
         this.selectedIds = [];
         this.initCheckboxes();
     }
 
     bulkDelete(ids) {
         if (!ids || ids.length === 0) return;
-        
-        fetch('/bulk-delete', {
-            method: 'POST',
+
+        const payload = this.useLegacyPayload
+            ? {
+                model: this.modelName,
+                functionName: 'bulkDelete',
+                ids: ids
+            }
+            : {
+                ids: ids
+            };
+
+        fetch(this.url, {
+            method: this.method,
             headers: {
                 'Content-Type': 'application/json',
                 'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
                 'Accept': 'application/json'
             },
-            body: JSON.stringify({
-                model: this.modelName,
-                functionName: 'bulkDelete',
-                ids: ids
-            }),
+            body: JSON.stringify(payload),
         })
         .then(response => {
             if (response.ok) {
                 return response.json();
             } else {
                 return response.json().then(errorData => {
-                    throw new Error(errorData.error || 'Error al eliminar los elementos.');
+                    throw new Error(errorData.error || errorData.message || 'Error al eliminar los elementos.');
                 });
             }
         })
@@ -113,30 +122,34 @@ export class Delete {
         });
         
         // Manejar el evento click en el botón de eliminar seleccionados
-        document.getElementById('delete-selected').addEventListener('click', function() {
-            if (self.selectedIds.length === 0) return;
-            
-            Swal.fire({
-                title: '¿Estás seguro?',
-                text: `¿Deseas eliminar ${self.selectedIds.length} elementos seleccionados?`,
-                icon: 'warning',
-                showCancelButton: true,
-                confirmButtonColor: '#d33',
-                cancelButtonColor: '#3085d6',
-                confirmButtonText: 'Sí, eliminar',
-                cancelButtonText: 'Cancelar'
-            }).then((result) => {
-                if (result.isConfirmed) {
-                    self.bulkDelete(self.selectedIds);
-                    // Resetear el array de IDs seleccionados
-                    self.selectedIds = [];
-                }
+        const deleteSelectedButton = document.getElementById('delete-selected');
+        if (deleteSelectedButton) {
+            deleteSelectedButton.addEventListener('click', function() {
+                if (self.selectedIds.length === 0) return;
+                
+                Swal.fire({
+                    title: '¿Estás seguro?',
+                    text: `¿Deseas eliminar ${self.selectedIds.length} elementos seleccionados?`,
+                    icon: 'warning',
+                    showCancelButton: true,
+                    confirmButtonColor: '#d33',
+                    cancelButtonColor: '#3085d6',
+                    confirmButtonText: 'Sí, eliminar',
+                    cancelButtonText: 'Cancelar'
+                }).then((result) => {
+                    if (result.isConfirmed) {
+                        self.bulkDelete(self.selectedIds);
+                        // Resetear el array de IDs seleccionados
+                        self.selectedIds = [];
+                    }
+                });
             });
-        });    
+        }
     }
 
     toggleDeleteButton() {
         const deleteButton = document.getElementById('delete-selected');
+        if (!deleteButton) return;
         
         if (this.selectedIds.length > 0) {
             deleteButton.classList.remove('hidden');

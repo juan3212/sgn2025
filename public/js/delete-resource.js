@@ -2,6 +2,8 @@ export function deleteResource({
     controllerName, 
     functionName = 'delete', 
     resourceId, 
+    url = null,
+    method = 'POST',
     confirmMessage = '¿Estás seguro de que quieres eliminar este elemento?',
     successMessage = 'Elemento eliminado exitosamente',
     onSuccessCallback, 
@@ -24,26 +26,33 @@ export function deleteResource({
     })
     .then((result) => {
         if (result.isConfirmed) {
-            fetch('/generic-delete', {
-            method: 'POST',
-            headers: {
-                'Content-Type': 'application/json',
-                'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
-                'Accept': 'application/json'
-            },
-            body: JSON.stringify({
-                controller: controllerName,
-                functionName: functionName,
-                id: resourceId,
-                isService: isService
-            }),
-        })
+            const endpoint = url || '/generic-delete';
+            const httpMethod = url ? method : 'POST';
+            const fetchOptions = {
+                method: httpMethod,
+                headers: {
+                    'X-CSRF-TOKEN': document.querySelector('meta[name="csrf-token"]').getAttribute('content'),
+                    'Accept': 'application/json'
+                },
+            };
+
+            if (!url) {
+                fetchOptions.headers['Content-Type'] = 'application/json';
+                fetchOptions.body = JSON.stringify({
+                    controller: controllerName,
+                    functionName: functionName,
+                    id: resourceId,
+                    isService: isService
+                });
+            }
+
+            fetch(endpoint, fetchOptions)
         .then(response => {
             if (response.ok) {
                 return response.json();
             } else {
                 return response.json().then(errorData => {
-                    throw new Error(errorData.error || 'Error al eliminar el elemento.');
+                    throw new Error(errorData.error || errorData.message || 'Error al eliminar el elemento.');
                 });
             }
         })

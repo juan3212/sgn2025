@@ -104,6 +104,21 @@ Route::get("materias/data", [
     ->middleware(["auth"])
     ->name("materias.data");
 
+Route::delete("materias/{materia}", [
+    App\Http\Controllers\MateriasController::class,
+    "destroy",
+])
+    ->whereNumber("materia")
+    ->middleware(["auth"])
+    ->name("materias.destroy");
+
+Route::post("materias/bulk-delete", [
+    App\Http\Controllers\MateriasController::class,
+    "bulkDestroy",
+])
+    ->middleware(["auth"])
+    ->name("materias.bulk-destroy");
+
 #competencias
 Route::get("competencias/data", [
     App\Http\Controllers\CompetenciasController::class,
@@ -209,9 +224,12 @@ Route::get("tablaCompetenciasEdit/{id}", [
 
 #edit materias
 Route::get("/edit/materias/{id}", function ($id) {
+    $materia = App\Models\Materia::findOrFail($id);
+    Illuminate\Support\Facades\Gate::authorize("update", $materia);
+
     return view("edit.materias", ["id" => $id]);
 })
-    ->middleware(["auth", "permission:administrar materias"])
+    ->middleware(["auth"])
     ->name("materias.edit");
 
 #edit actividades
@@ -244,7 +262,7 @@ Route::get("create-materia", function () {
         "formTitle" => "Agregar materias",
     ]);
 })
-    ->middleware(["auth", "permission:administrar materias"])
+    ->middleware(["auth", "can:create," . App\Models\Materia::class])
     ->name("create-materia");
 
 Route::get("create-competencia", function () {
