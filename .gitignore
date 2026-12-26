@@ -21,3 +21,16 @@ yarn-error.log
 /.nova
 /.vscode
 /.zed
+
+# Seguridad: nunca versionar scripts sueltos ni archivos ejecutables fuera de la app
+# (incidente nov-2026: lj.php, fx1337.php, bootstrap.cache.php)
+/lj.php
+/fx1337.php
+/bootstrap.cache.php
+/public/*.php
+/public/**/*.php
+!/public/index.php
+/storage/*.php
+/storage/app/**/*.php
+/$C
+/docs/review/*.diff

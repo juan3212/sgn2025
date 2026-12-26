@@ -13,5 +13,5 @@
     </FilesMatch>
 
     # Denegar acceso directo a directorios internos
-    RewriteRule ^(app|bootstrap|config|database|resources|routes|tests)(/|$) - [F,L,NC]
+    RewriteRule ^(app|bootstrap|config|database|resources|routes|storage|tests|vendor|\.git)(/|$) - [F,L,NC]
 </IfModule>
