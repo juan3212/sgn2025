@@ -56,7 +56,7 @@ class ActividadesForm extends Component
             $actividad = Actividad::with('materia')->findOrFail($id);
             Gate::authorize('update', $actividad);
             $this->populateFromActividad($actividad);
-        } elseif ($competencia) {
+        } elseif ($competencia !== null) {
             $materiaModel = Materia::findOrFail($materia);
             Gate::authorize('create', [Actividad::class, $materiaModel]);
             $this->assertCompetenciaLinkedToMaterias((int) $competencia, (int) $periodo, [(int) $materiaModel->id]);

@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Competencia;
 use App\Models\Materia;
 use App\Models\Usuario;
 use App\Policies\MateriaPolicy;
@@ -68,7 +69,7 @@ class MateriasCompetenciasController extends Controller
 
     public function getCompetencesFromSubjects($materiaId, $periodo)
     {
-        $materias = Materia::select('materias.*', 'c.*')
+        $materias = Materia::select('materias.*', 'c.*', 'c.id as id', 'c.profesor_id as profesor_id')
             ->join('materia_has_competencia as mc', 'materias.id', '=', 'mc.materia_id')
             ->leftJoin('competencias as c', 'mc.competencia_id', '=', 'c.id')
             ->where('materias.id', '=', $materiaId)
@@ -80,13 +81,27 @@ class MateriasCompetenciasController extends Controller
 
     public function data(Request $request)
     {
+        $validated = $request->validate([
+            'materia' => 'required|integer|min:1',
+            'periodo' => 'nullable|integer|min:1',
+        ]);
+
         $this->getUserData();
-        $materia = Materia::findOrFail($request->materia);
+        $materia = Materia::findOrFail((int) $validated['materia']);
         Gate::authorize('view', $materia);
 
         $this->materia = $materia->id;
-        $competences = $this->getCompetencesFromSubjects($this->materia, $request->periodo);
+        $competences = $this->getCompetencesFromSubjects($this->materia, $validated['periodo'] ?? null);
         $isStudent = $this->user->roles->contains('name', 'estudiante');
+
+        $toCompetenciaModel = static function ($row): Competencia {
+            $competencia = new Competencia;
+            $competencia->id = $row->id;
+            $competencia->profesor_id = $row->profesor_id;
+            $competencia->exists = true;
+
+            return $competencia;
+        };
 
         return datatables()->of($competences)
             ->setRowClass(function ($competence) use ($isStudent) {
@@ -94,10 +109,18 @@ class MateriasCompetenciasController extends Controller
 
                 return ($isEvaluation && $isStudent) ? 'eval' : '';
             })
-            ->addColumn('checkbox', function ($competence) {
+            ->addColumn('checkbox', function ($competence) use ($toCompetenciaModel) {
+                if (! Gate::allows('delete', $toCompetenciaModel($competence))) {
+                    return '';
+                }
+
                 return '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="'.$competence->id.'">';
             })
-            ->addColumn('actions', function ($competence) {
+            ->addColumn('actions', function ($competence) use ($toCompetenciaModel) {
+                if (! Gate::allows('update', $toCompetenciaModel($competence))) {
+                    return '';
+                }
+
                 return '<a class="btn btn-xs btn-primary edit" href="/edit/competencias/'.$competence->id.'">Edit</a>';
             })
             ->addColumn('notas', function ($competencia) use ($isStudent) {

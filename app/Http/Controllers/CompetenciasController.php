@@ -58,10 +58,7 @@ class CompetenciasController extends Controller
             'competencias.descripcion',
             'competencias.periodo_id',
             'competencias.porcentaje'
-        )
-            ->leftJoin('materia_has_competencia', 'competencias.id', '=', 'materia_has_competencia.competencia_id')
-            ->leftJoin('materias', 'materia_has_competencia.materia_id', '=', 'materias.id')
-            ->distinct();
+        );
 
         if (! $this->user instanceof Usuario) {
             return $competencias->whereRaw('1 = 0');
@@ -112,16 +109,20 @@ class CompetenciasController extends Controller
 
         $competencias = $this->loadData();
 
-        if ($request->grado) {
-            $competencias->where('materias.grado_id', $request->grado);
-        }
+        if ($request->grado || $request->grupo || $request->materia) {
+            $competencias->whereHas('materias', function ($materiaQuery) use ($request): void {
+                if ($request->grado) {
+                    $materiaQuery->where('materias.grado_id', $request->grado);
+                }
 
-        if ($request->grupo) {
-            $competencias->where('materias.grupo_id', $request->grupo);
-        }
+                if ($request->grupo) {
+                    $materiaQuery->where('materias.grupo_id', $request->grupo);
+                }
 
-        if ($request->materia) {
-            $competencias->where('materias.materia_id', $request->materia);
+                if ($request->materia) {
+                    $materiaQuery->where('materias.materia_id', $request->materia);
+                }
+            });
         }
 
         if ($request->periodo) {

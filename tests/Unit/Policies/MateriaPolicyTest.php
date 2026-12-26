@@ -594,13 +594,42 @@ test('dashboard redirige roles sin permisos de materias, materias/data es fail-c
     $this->actingAs($fx['admin'])->get(route('materia', $fx['materiaB1']->id))->assertOk();
     $this->actingAs($fx['admin'])->get(route('materia', 999999))->assertNotFound();
 
-    $this->actingAs($fx['profesorA'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaA1']->id, 'periodo' => 1]))->assertOk();
+    $compId = DB::table('competencias')->insertGetId([
+        'nombre' => 'C1',
+        'descripcion' => 'Competencia A1',
+        'porcentaje' => 50,
+        'periodo_id' => 1,
+        'profesor_id' => $fx['profesorA']->id,
+    ]);
+    DB::table('materia_has_competencia')->insert([
+        'materia_id' => $fx['materiaA1']->id,
+        'competencia_id' => $compId,
+    ]);
+    $permAdminComp = Permission::firstOrCreate(['name' => 'administrar competencias', 'guard_name' => 'web']);
+    Role::findByName('profesor', 'web')->givePermissionTo($permAdminComp);
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+    $profCompData = $this->actingAs($fx['profesorA'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaA1']->id, 'periodo' => 1]))
+        ->assertOk()
+        ->json('data');
+    expect($profCompData)->toHaveCount(1)
+        ->and($profCompData[0]['checkbox'])->toContain('select-checkbox')
+        ->and($profCompData[0]['actions'])->toContain('/edit/competencias/'.$compId);
+
     $this->actingAs($fx['profesorA'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaB1']->id, 'periodo' => 1]))->assertForbidden();
-    $this->actingAs($fx['estudiante'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaA1']->id, 'periodo' => 1]))->assertOk();
+
+    $studentCompData = $this->actingAs($fx['estudiante'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaA1']->id, 'periodo' => 1]))
+        ->assertOk()
+        ->json('data');
+    expect($studentCompData)->toHaveCount(1)
+        ->and($studentCompData[0]['checkbox'])->toBe('')
+        ->and($studentCompData[0]['actions'])->toBe('');
+
     $this->actingAs($fx['estudiante'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaB1']->id, 'periodo' => 1]))->assertForbidden();
     $this->actingAs($fx['padre'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaA1']->id, 'periodo' => 1]))->assertForbidden();
     $this->actingAs($fx['admin'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaB1']->id, 'periodo' => 1]))->assertOk();
     $this->actingAs($fx['admin'])->getJson(route('competenciasMateria', ['materia' => 999999, 'periodo' => 1]))->assertNotFound();
+    $this->actingAs($fx['admin'])->getJson(route('competenciasMateria', ['materia' => ['invalido'], 'periodo' => 1]))->assertUnprocessable();
 
     // create-materia y edit/materias/{materia}
     $this->actingAs($fx['admin'])->get(route('create-materia'))->assertOk();

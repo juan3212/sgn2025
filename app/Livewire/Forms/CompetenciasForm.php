@@ -75,27 +75,35 @@ class CompetenciasForm extends Component
     {
         Gate::authorize('create', Competencia::class);
 
-        $this->validate([
+        $user = Auth::user();
+        $isAdmin = $user instanceof Usuario && MateriaPolicy::isAdminUser($user);
+
+        $rules = [
             'selectedSubjects' => 'required|array|min:1|max:200',
             'selectedSubjects.*' => 'integer|min:1',
             'competenceName' => 'required|string|max:255',
             'competenceDescription' => 'required|string|max:1000',
             'periodoSelected' => 'required|integer|min:1',
             'porcentaje' => 'required|numeric|min:0|max:100',
-        ], [
+        ];
+
+        if ($isAdmin) {
+            $rules['teacher_id'] = 'required|integer|exists:usuarios,id';
+        }
+
+        $this->validate($rules, [
             'selectedSubjects.required' => 'Debes seleccionar al menos una materia.',
             'competenceName.required' => 'El nombre de la competencia es obligatorio.',
             'competenceDescription.required' => 'La descripción de la competencia es obligatoria.',
             'periodoSelected.required' => 'El periodo es obligatorio.',
             'porcentaje.required' => 'El porcentaje es obligatorio.',
             'porcentaje.numeric' => 'El porcentaje debe ser un número.',
-            'porcentaje.min' => 'El porcentaje debe ser mayor o igual a 1.',
+            'porcentaje.min' => 'El porcentaje debe ser mayor o igual a 0.',
             'porcentaje.max' => 'El porcentaje debe ser menor o igual a 100.',
+            'teacher_id.required' => 'El profesor es obligatorio.',
         ]);
 
-        $user = Auth::user();
-        $isAdmin = $user instanceof Usuario && MateriaPolicy::isAdminUser($user);
-        $profesorId = $isAdmin ? $this->teacher_id : $user?->id;
+        $profesorId = $isAdmin ? (int) $this->teacher_id : $user?->id;
 
         $subjectIds = array_values(array_unique(array_map('intval', $this->selectedSubjects)));
         $materias = Materia::whereIn('id', $subjectIds)->get();

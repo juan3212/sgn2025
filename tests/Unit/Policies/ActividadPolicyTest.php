@@ -58,9 +58,6 @@ function seedActividadPolicyFixtures(): array
     $soloActividadesRole = Role::create(['name' => 'solo-actividades', 'guard_name' => 'web']);
     $soloActividadesRole->givePermissionTo($permAdminActividades);
 
-    // Rol profesor sin permiso administrar actividades (para validar que no hay bypass de Spatie)
-    Role::create(['name' => 'profesor-sin-permiso', 'guard_name' => 'web']);
-
     $estudianteRole = Role::create(['name' => 'estudiante', 'guard_name' => 'web']);
     $estudianteRole->givePermissionTo([$permVerMaterias, $permVerNotas]);
 

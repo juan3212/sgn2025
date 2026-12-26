@@ -3,6 +3,7 @@
 // Ubicado intencionalmente en tests/Unit/ (convencion del repo)
 // para evitar el RefreshDatabase global que tests/Pest.php aplica a tests/Feature/.
 
+use App\Http\Controllers\CompetenciasServiceController;
 use App\Http\Middleware\SetDatabaseConnection;
 use App\Livewire\Forms\CompetenciasForm;
 use App\Livewire\Pages\Edit\Competencias as EditCompetencias;
@@ -10,6 +11,7 @@ use App\Models\Competencia;
 use App\Models\Materia;
 use App\Models\Usuario;
 use App\Policies\CompetenciaPolicy;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
@@ -305,6 +307,8 @@ test('DELETE /competencias/{competencia}, POST /competencias/bulk-delete y detac
     // Invitado -> 401
     $this->deleteJson(route('competencias.destroy', $fx['competenciaA1']))->assertUnauthorized();
     $this->postJson(route('competencias.bulk-destroy'), ['ids' => [$fx['competenciaA1']->id]])->assertUnauthorized();
+    $this->deleteJson(route('competencias.materias.detach', [$fx['competenciaA1']->id, $fx['materiaA2']->id]))->assertUnauthorized();
+    $this->postJson(route('competencias.materias.bulk-detach', $fx['competenciaA1']->id), ['ids' => [$fx['materiaA2']->id]])->assertUnauthorized();
 
     // Estudiante y otro profesor -> 403
     $this->actingAs($fx['estudiante'])->deleteJson(route('competencias.destroy', $fx['competenciaA1']))->assertForbidden();
@@ -348,6 +352,53 @@ test('DELETE /competencias/{competencia}, POST /competencias/bulk-delete y detac
         ->assertOk()
         ->assertJson(['count' => 1]);
     expect($fx['competenciaA1']->materias()->count())->toBe(0);
+
+    // Administrador puede desvincular individual y masivamente en competencia de cualquier docente
+    $fx['competenciaB1']->materias()->syncWithoutDetaching([$fx['materiaA1']->id]);
+    $this->actingAs($fx['admin'])
+        ->deleteJson(route('competencias.materias.detach', [$fx['competenciaB1']->id, $fx['materiaA1']->id]))
+        ->assertOk();
+    expect($fx['competenciaB1']->materias()->pluck('materias.id')->all())->toBe([$fx['materiaB1']->id]);
+
+    $this->actingAs($fx['admin'])
+        ->postJson(route('competencias.materias.bulk-detach', $fx['competenciaB1']->id), [
+            'ids' => [$fx['materiaB1']->id],
+        ])
+        ->assertOk()
+        ->assertJson(['count' => 1]);
+    expect($fx['competenciaB1']->materias()->count())->toBe(0);
+
+    // CompetenciasServiceController::detachMateria verifica validacion, CompetenciaPolicy y titularidad
+    $fx['competenciaA2']->materias()->syncWithoutDetaching([$fx['materiaA2']->id]);
+    $service = app(CompetenciasServiceController::class);
+
+    $this->actingAs($fx['profesorA']);
+    expect($service->detachMateria(['competencia_id' => 'invalido'])->getStatusCode())->toBe(422);
+
+    $this->actingAs($fx['profesorB']);
+    expect(fn () => $service->detachMateria([
+        'competencia_id' => $fx['competenciaA2']->id,
+        'materia_id' => $fx['materiaA2']->id,
+    ]))->toThrow(AuthorizationException::class);
+
+    $this->actingAs($fx['profesorA']);
+    expect(fn () => $service->detachMateria([
+        'competencia_id' => $fx['competenciaA2']->id,
+        'materia_id' => $fx['materiaB1']->id,
+    ]))->toThrow(AuthorizationException::class);
+
+    expect($service->detachMateria([
+        'competencia_id' => $fx['competenciaA2']->id,
+        'materia_id' => $fx['materiaA2']->id,
+    ])->getStatusCode())->toBe(200);
+    expect($fx['competenciaA2']->materias()->where('materias.id', $fx['materiaA2']->id)->exists())->toBeFalse();
+
+    $this->actingAs($fx['admin']);
+    expect($service->detachMateria([
+        'competencia_id' => $fx['competenciaA2']->id,
+        'materia_id' => $fx['materiaA1']->id,
+    ])->getStatusCode())->toBe(200);
+    expect($fx['competenciaA2']->materias()->count())->toBe(0);
 
     // Bulk destroy: vacio -> 422, >200 -> 422, inexistentes -> 200 count: 0, mixto -> 403 atomico
     $this->actingAs($fx['profesorA'])
@@ -553,6 +604,29 @@ test('rutas de listado, DataTables, creacion y edicion de competencias verifican
     expect(collect($profData)->pluck('id')->all())
         ->toEqualCanonicalizing([$fx['competenciaA1']->id, $fx['competenciaA2']->id]);
 
+    // Filtros grado/grupo/materia/periodo en GET /competencias/data preservan aislamiento por profesor_id
+    $profFilteredGrupoB = $this->actingAs($fx['profesorA'])
+        ->getJson(route('competencias.data', [
+            'grado' => $fx['materiaA2']->grado_id,
+            'grupo' => $fx['materiaA2']->grupo_id,
+            'materia' => $fx['materiaA2']->materia_id,
+            'periodo' => $fx['periodoId'],
+        ]))
+        ->assertOk()
+        ->json('data');
+    expect(collect($profFilteredGrupoB)->pluck('id')->all())->toBe([$fx['competenciaA1']->id]);
+
+    // Filtrar por grado/grupo de otro docente no filtra competencias ajenas
+    $profFilteredAjeno = $this->actingAs($fx['profesorA'])
+        ->getJson(route('competencias.data', [
+            'grado' => $fx['materiaB1']->grado_id,
+            'grupo' => $fx['materiaB1']->grupo_id,
+            'periodo' => $fx['periodoId'],
+        ]))
+        ->assertOk()
+        ->json('data');
+    expect($profFilteredAjeno)->toBe([]);
+
     $soloData = $this->actingAs($fx['docenteSoloComp'])->getJson(route('competencias.data'))
         ->assertOk()
         ->json('data');
@@ -650,6 +724,17 @@ test('CompetenciasForm y Edit Competencias bloquean propiedades Locked, metodos 
     $creada = Competencia::where('nombre', 'C5')->first();
     expect($creada)->not->toBeNull()
         ->and((int) $creada->profesor_id)->toBe($fx['profesorA']->id);
+
+    // Administrador sin teacher_id falla validacion en CompetenciasForm::submit()
+    $this->actingAs($fx['admin']);
+    Livewire::test(CompetenciasForm::class)
+        ->set('competenceName', 'C7')
+        ->set('competenceDescription', 'Sin docente')
+        ->set('periodoSelected', $fx['periodoId'])
+        ->set('porcentaje', 15)
+        ->set('selectedSubjects', [$fx['materiaA1']->id])
+        ->call('submit')
+        ->assertHasErrors(['teacher_id']);
 
     // Usuario con rol dual administrador + profesor se trata como admin
     $dual = Usuario::create([
