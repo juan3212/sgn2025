@@ -34,7 +34,7 @@
             </div>
             <div>
                 <label for="password" class="block text-sm font-medium text-gray-700">Password:</label>
-                <input type="password" id="password" name="password" required wire:model="password" class="w-full px-3 py-2 mt-1 border rounded shadow-sm focus:outline-none focus:ring focus:border-blue-300">
+                <input type="password" id="password" name="password" @if (!$usuarioId) required @endif wire:model="password" class="w-full px-3 py-2 mt-1 border rounded shadow-sm focus:outline-none focus:ring focus:border-blue-300">
             </div>
             @if (!$usuarioId)
                 <div>

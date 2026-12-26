@@ -40,14 +40,14 @@ Route::get("usuarios", [
     App\Http\Controllers\UsuariosController::class,
     "render",
 ])
-    ->middleware(["auth", "permission:administrar usuarios", "permission:ver usuarios"])
+    ->middleware(["auth", "can:viewAny," . App\Models\Usuario::class])
     ->name("usuarios");
 
 Route::get("competencias", [
     App\Http\Controllers\CompetenciasController::class,
     "render",
 ])
-    ->middleware(["auth", "verified", "permission:administrar competencias"])
+    ->middleware(["auth", "verified", "can:viewAny," . App\Models\Competencia::class])
     ->name("competencias");
 
 # boletines
@@ -74,6 +74,7 @@ Route::get("actividades/{materia}/{periodo}/{competencia}", [
     App\Http\Controllers\ActividadesController::class,
     "render",
 ])
+    ->whereNumber(["materia", "periodo", "competencia"])
     ->middleware(["auth"])
     ->name("actividades");
 
@@ -96,6 +97,21 @@ Route::get("usuarios/data", [
     ->middleware(["auth"])
     ->name("user.data");
 
+Route::delete("usuarios/{usuario}", [
+    App\Http\Controllers\UsuariosController::class,
+    "destroy",
+])
+    ->whereNumber("usuario")
+    ->middleware(["auth"])
+    ->name("usuarios.destroy");
+
+Route::post("usuarios/bulk-delete", [
+    App\Http\Controllers\UsuariosController::class,
+    "bulkDestroy",
+])
+    ->middleware(["auth"])
+    ->name("usuarios.bulk-destroy");
+
 #materias
 Route::get("materias/data", [
     App\Http\Controllers\MateriasController::class,
@@ -104,6 +120,21 @@ Route::get("materias/data", [
     ->middleware(["auth"])
     ->name("materias.data");
 
+Route::delete("materias/{materia}", [
+    App\Http\Controllers\MateriasController::class,
+    "destroy",
+])
+    ->whereNumber("materia")
+    ->middleware(["auth"])
+    ->name("materias.destroy");
+
+Route::post("materias/bulk-delete", [
+    App\Http\Controllers\MateriasController::class,
+    "bulkDestroy",
+])
+    ->middleware(["auth"])
+    ->name("materias.bulk-destroy");
+
 #competencias
 Route::get("competencias/data", [
     App\Http\Controllers\CompetenciasController::class,
@@ -111,6 +142,37 @@ Route::get("competencias/data", [
 ])
     ->middleware(["auth"])
     ->name("competencias.data");
+
+Route::delete("competencias/{competencia}", [
+    App\Http\Controllers\CompetenciasController::class,
+    "destroy",
+])
+    ->whereNumber("competencia")
+    ->middleware(["auth"])
+    ->name("competencias.destroy");
+
+Route::post("competencias/bulk-delete", [
+    App\Http\Controllers\CompetenciasController::class,
+    "bulkDestroy",
+])
+    ->middleware(["auth"])
+    ->name("competencias.bulk-destroy");
+
+Route::delete("competencias/{competencia}/materias/{materia}", [
+    App\Http\Controllers\CompetenciasController::class,
+    "detachMateria",
+])
+    ->whereNumber(["competencia", "materia"])
+    ->middleware(["auth"])
+    ->name("competencias.materias.detach");
+
+Route::post("competencias/{competencia}/materias/bulk-detach", [
+    App\Http\Controllers\CompetenciasController::class,
+    "bulkDetachMaterias",
+])
+    ->whereNumber("competencia")
+    ->middleware(["auth"])
+    ->name("competencias.materias.bulk-detach");
 
 #competencias de materia
 Route::get("competenciasMateria", [
@@ -148,6 +210,21 @@ Route::get("actividades/data", [
 ])
     ->middleware(["auth"])
     ->name("actividades.data");
+
+Route::delete("actividades/{actividad}", [
+    App\Http\Controllers\ActividadesController::class,
+    "destroy",
+])
+    ->whereNumber("actividad")
+    ->middleware(["auth"])
+    ->name("actividades.destroy");
+
+Route::post("actividades/bulk-delete", [
+    App\Http\Controllers\ActividadesController::class,
+    "bulkDestroy",
+])
+    ->middleware(["auth"])
+    ->name("actividades.bulk-destroy");
 #notas
 Route::get("notas/{actividad_id}", [
     App\Http\Controllers\NotasController::class,
@@ -191,69 +268,72 @@ Route::post("notas/saveComentarios", [
 ])->middleware(["auth", "permission:administrar notas"]);
 
 #edit usuarios
-Route::get("edit-user/{userId?}", function ($userId = null) {
-    return view("form-template", [
-        "formComponent" => "forms.usuario-form",
-        "formTitle" => "Editar usuarios",
-        "params" => ["usuarioId" => $userId],
-    ]);
-});
+Route::get("edit-user/{userId?}", [
+    App\Http\Controllers\UsuariosController::class,
+    "edit",
+])
+    ->whereNumber("userId")
+    ->middleware(["auth"]);
 
 #edit competencias
 Route::get("tablaCompetenciasEdit/{id}", [
     App\Livewire\Pages\Edit\Competencias::class,
     "createTable",
 ])
-    ->middleware(["auth", "permission:administrar competencias"])
+    ->whereNumber("id")
+    ->middleware(["auth"])
     ->name("tablaCompetenciasEdit");
 
 #edit materias
-Route::get("/edit/materias/{id}", function ($id) {
-    return view("edit.materias", ["id" => $id]);
-})
-    ->middleware(["auth", "permission:administrar materias"])
+Route::get("/edit/materias/{materia}", [
+    App\Http\Controllers\MateriasController::class,
+    "edit",
+])
+    ->whereNumber("materia")
+    ->middleware(["auth"])
+    ->can("update", "materia")
     ->name("materias.edit");
 
 #edit actividades
-Route::get("/edit/actividades/{id}", function ($id) {
-    return view("edit.actividades", ["id" => $id]);
-})
-    ->middleware(["auth", "permission:administrar actividades"])
+Route::get("/edit/actividades/{actividad}", [
+    App\Http\Controllers\ActividadesController::class,
+    "edit",
+])
+    ->whereNumber("actividad")
+    ->middleware(["auth"])
+    ->can("update", "actividad")
     ->name("actividades.edit");
 
 #vistas tipo edit
-Route::get("/edit/competencias/{id}", function ($id) {
-    return view("edit.competencias", ["id" => $id]);
-})
-    ->middleware(["auth", "permission:administrar competencias"])
+Route::get("/edit/competencias/{competencia}", [
+    App\Http\Controllers\CompetenciasController::class,
+    "edit",
+])
+    ->whereNumber("competencia")
+    ->middleware(["auth"])
+    ->can("update", "competencia")
     ->name("competencias.edit");
 
 #mostrar formularios dinamicamente
-Route::get("create-user", function () {
-    return view("form-template", [
-        "formComponent" => "forms.usuario-form",
-        "formTitle" => "Agregar usuarios",
-    ]);
-})
-    ->middleware(["auth", "permission:administrar usuarios"])
+Route::get("create-user", [
+    App\Http\Controllers\UsuariosController::class,
+    "create",
+])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("create-user");
 
-Route::get("create-materia", function () {
-    return view("form-template", [
-        "formComponent" => "forms.materias-form",
-        "formTitle" => "Agregar materias",
-    ]);
-})
-    ->middleware(["auth", "permission:administrar materias"])
+Route::get("create-materia", [
+    App\Http\Controllers\MateriasController::class,
+    "create",
+])
+    ->middleware(["auth", "can:create," . App\Models\Materia::class])
     ->name("create-materia");
 
-Route::get("create-competencia", function () {
-    return view("form-template", [
-        "formComponent" => "forms.competencias-form",
-        "formTitle" => "Agregar competencias",
-    ]);
-})
-    ->middleware(["auth", "permission:administrar competencias"])
+Route::get("create-competencia", [
+    App\Http\Controllers\CompetenciasController::class,
+    "create",
+])
+    ->middleware(["auth", "can:create," . App\Models\Competencia::class])
     ->name("create-competencia");
 
 Route::get("create-periodo/{id}", function ($id) {
@@ -268,22 +348,13 @@ Route::get("create-periodo/{id}", function ($id) {
     ->middleware(["auth", "permission:administrar periodos"])
     ->name("create-periodo");
 
-Route::get("create-actividad/{materia}/{periodo}/{competencia}", function (
-    $materia,
-    $periodo,
-    $competencia,
-) {
-    return view("form-template", [
-        "formComponent" => "forms.actividades-form",
-        "formTitle" => "Agregar actividades",
-        "params" => [
-            "materia" => $materia,
-            "periodo" => $periodo,
-            "competencia" => $competencia,
-        ],
-    ]);
-})
-    ->middleware(["auth", "permission:administrar actividades"])
+Route::get("create-actividad/{materia}/{periodo}/{competencia}", [
+    App\Http\Controllers\ActividadesController::class,
+    "create",
+])
+    ->whereNumber(["materia", "periodo", "competencia"])
+    ->middleware(["auth"])
+    ->can("create", [App\Models\Actividad::class, "materia"])
     ->name("create-actividad");
 
 #Rutas tipo DELETE
@@ -291,14 +362,14 @@ Route::post("generic-delete", [
     App\Http\Controllers\DeleteController::class,
     "delete",
 ])
-    ->middleware(["auth", "permission:administrar materias"])
+    ->middleware(["auth"])
     ->name("generic-delete");
 
 Route::post("bulk-delete", [
     App\Http\Controllers\DeleteController::class,
     "bulkDelete",
 ])
-    ->middleware(["auth", "permission:administrar materias"])
+    ->middleware(["auth"])
     ->name("bulk-delete");
 
 # Dashboard Administrador
@@ -314,6 +385,14 @@ Route::get("gestion-roles/data", [
     ->middleware(["auth"])
     ->name("gestion-roles.data");
 
+Route::delete("gestion-roles/{role}", [
+    App\Http\Controllers\administrador\RolesyPermisosController::class,
+    "destroyRole",
+])
+    ->whereNumber("role")
+    ->middleware(["auth"])
+    ->name("gestion-roles.destroy");
+
 Route::get("gestion-permisos/data", [
     App\Http\Controllers\administrador\RolesyPermisosController::class,
     "permissionTable",
@@ -321,24 +400,28 @@ Route::get("gestion-permisos/data", [
     ->middleware(["auth"])
     ->name("gestion-permisos.data");
 
+Route::delete("gestion-permisos/{permission}", [
+    App\Http\Controllers\administrador\RolesyPermisosController::class,
+    "destroyPermission",
+])
+    ->whereNumber("permission")
+    ->middleware(["auth"])
+    ->name("gestion-permisos.destroy");
+
 Route::view("gestion-roles", "pages.administrador.gestion-roles")
-    ->middleware(["auth", "permission:administrar roles"])
+    ->middleware(["auth", "can:viewAny," . Spatie\Permission\Models\Role::class])
     ->name("gestion-roles");
 
 Route::view("gestion-permisos", "pages.administrador.gestion-permisos")
-    ->middleware(["auth", "permission:administrar roles"])
+    ->middleware(["auth", "can:viewAny," . Spatie\Permission\Models\Permission::class])
     ->name("gestion-permisos");
 
-Route::get("create-role/{role?}", function ($role = null) {
-    return view("form-template", [
-        "formComponent" => "forms.administrador.roles-form",
-        "formTitle" => "Agregar roles",
-        "params" => [
-            "role" => $role,
-        ],
-    ]);
-})
-    ->middleware(["auth", "permission:administrar roles"])
+Route::get("create-role/{role?}", [
+    App\Http\Controllers\administrador\RolesyPermisosController::class,
+    "createRole",
+])
+    ->whereNumber("role")
+    ->middleware(["auth"])
     ->name("create-role");
 
 #rutas Gestion Pagos
@@ -367,6 +450,7 @@ Route::get("tabla-prueba/{materia}/{periodo}/{competencia}", [
     App\Http\Controllers\ActividadesController::class,
     "data",
 ])
+    ->whereNumber(["materia", "periodo", "competencia"])
     ->middleware(["auth"])
     ->name("tabla-prueba");
 
@@ -382,34 +466,34 @@ Route::get("usuarios/import", [
     App\Http\Controllers\UsuariosController::class,
     "importForm",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import.form");
 Route::post("usuarios/import", [
     App\Http\Controllers\UsuariosController::class,
     "import",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import");
 
 Route::post("usuarios/import-change-password", [
     App\Http\Controllers\UsuariosController::class,
     "importChangePassword",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import.change-password");
 
 Route::post("usuarios/import-teachers", [
     App\Http\Controllers\UsuariosController::class,
     "importTeachers",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import.teachers");
 
 Route::post("usuarios/import-grades", [
     App\Http\Controllers\UsuariosController::class,
     "importGrades",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import.grades");
 
 # rutas para template de importacion de usuarios
@@ -417,7 +501,7 @@ Route::get("users/template", [
     App\Http\Controllers\UsuariosController::class,
     "template",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.template");
 
 Route::get(

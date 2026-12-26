@@ -14,11 +14,19 @@
                 {{ session('message') }}
             </div>
         @endif
+        @if (session()->has('error'))
+            <div class="p-4 mb-4 text-red-700 bg-red-100 border border-red-400 rounded">
+                {{ session('error') }}
+            </div>
+        @endif
         <form wire:submit.prevent="save" class="space-y-6">
             <div class="flex flex-col space-y-2">
                 <label for="name" class="block text-sm font-medium text-gray-700">Nombre</label>
                 <input type="text" wire:model="name" id="name" name="name"
                     class="mt-1 block w-full px-3 py-2 border border-gray-300 rounded-md shadow-sm focus:outline-none focus:ring focus:ring-blue-500">
+                @error('name')
+                    <p class="text-sm text-red-600">{{ $message }}</p>
+                @enderror
             </div>
             <div class="flex flex-col space-y-2">
                 <label for="permissions" class="block text-sm font-medium text-gray-700">Permisos</label>
@@ -32,6 +40,12 @@
                     @endif
                     @endforeach
                 </select>
+                @error('permissionSelected')
+                    <p class="text-sm text-red-600">{{ $message }}</p>
+                @enderror
+                @error('permissionSelected.*')
+                    <p class="text-sm text-red-600">{{ $message }}</p>
+                @enderror
             </div>
             <button type="submit" class="inline-flex items-center px-4 py-2 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500">Guardar</button>
         </form>

@@ -2,30 +2,34 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
-use App\Models\Usuario;
-use Yajra\DataTables\DataTables;
-use Maatwebsite\Excel\Facades\Excel;
-use App\Services\ExportDataService;
-use App\Services\ImportExportQueueService;
+use App\Exports\UsersExport;
 use App\Models\Grado;
 use App\Models\Grupo;
+use App\Models\Usuario;
+use App\Models\UsuarioRetirado;
+use App\Policies\MateriaPolicy;
+use App\Services\ExportDataService;
+use App\Services\ImportExportQueueService;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Maatwebsite\Excel\Facades\Excel;
 use Spatie\Permission\Models\Role;
-use App\Exports\UsersExport;
+use Yajra\DataTables\DataTables;
 
 class UsuariosController extends Controller
 {
-    //
     protected $usersExport = UsersExport::class;
-    private $user;
+
     public $grados;
+
     public $grupos;
+
     public $roles;
 
-    public function __construct()
-    {
-        $this->user = auth()->user();
-    }
+    public function __construct() {}
 
     public function getUserData()
     {
@@ -34,8 +38,11 @@ class UsuariosController extends Controller
 
     public function userData(Request $request)
     {
-        $user = auth()->user() ?? $this->user;
-        $isProfesor = (bool) ($user && $user->hasRole('profesor'));
+        Gate::authorize('viewAny', Usuario::class);
+
+        $user = Auth::user();
+        $isAdmin = $user instanceof Usuario && MateriaPolicy::isAdminUser($user);
+        $isProfesor = (bool) ($user instanceof Usuario && ! $isAdmin && $user->hasRole('profesor'));
 
         $usuarios = app(ExportDataService::class)->buildUsuariosQuery([
             'grado' => $request->grado,
@@ -47,21 +54,50 @@ class UsuariosController extends Controller
         if ($request->action == 'export') {
             return $this->exportUsers($usuarios);
         }
-        $datatables = new DataTables();
+
+        $usuarios->with(['roles.permissions', 'permissions']);
+
+        $deleteAllowedCache = [];
+        $canDeleteUsuario = static function (Usuario $usuario) use (&$deleteAllowedCache): bool {
+            $id = (int) $usuario->id;
+            if (! array_key_exists($id, $deleteAllowedCache)) {
+                $deleteAllowedCache[$id] = Gate::allows('delete', $usuario);
+            }
+
+            return $deleteAllowedCache[$id];
+        };
+
+        $datatables = new DataTables;
+
         return $datatables
             ->eloquent($usuarios)
-            ->addColumn("checkbox", function ($usuario) {
-                return '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="' .
-                    $usuario->id .
+            ->addColumn('checkbox', function ($usuario) use ($canDeleteUsuario) {
+                if (! $canDeleteUsuario($usuario)) {
+                    return '';
+                }
+
+                return '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="'.
+                    $usuario->id.
                     '">';
             })
-            ->addColumn("action", function ($usuario) {
-                return '<a href="#" class="btn btn-xs btn-primary"><i class="glyphicon glyphicon-edit"></i> Edit</a>
-                        <a href="#" class="btn btn-xs btn-danger delete" data-id="' .
-                    $usuario->id .
-                    '"><i class="glyphicon glyphicon-trash"></i> Delete</a>';
+            ->addColumn('action', function ($usuario) use ($canDeleteUsuario) {
+                $buttons = '';
+
+                if (Gate::allows('update', $usuario)) {
+                    $buttons .= '<a href="/edit-user/'.$usuario->id.'" class="btn btn-xs btn-primary"><i class="glyphicon glyphicon-edit"></i> Edit</a>';
+                }
+
+                if ($canDeleteUsuario($usuario)) {
+                    $buttons .= ($buttons !== '' ? "\n                        " : '').'<a href="#" class="btn btn-xs btn-danger delete" data-id="'.
+                        $usuario->id.
+                        '"><i class="glyphicon glyphicon-trash"></i> Delete</a>';
+                }
+
+                return $buttons;
             })
-            ->rawColumns(["action", "checkbox"])
+            ->removeColumn('roles')
+            ->removeColumn('permissions')
+            ->rawColumns(['action', 'checkbox'])
             ->toJson();
     }
 
@@ -70,110 +106,213 @@ class UsuariosController extends Controller
         return Excel::download(new UsersExport($usuarios), 'usuarios.xlsx');
     }
 
+    public function create()
+    {
+        Gate::authorize('create', Usuario::class);
+
+        return view('form-template', [
+            'formComponent' => 'forms.usuario-form',
+            'formTitle' => 'Agregar usuarios',
+        ]);
+    }
+
+    public function edit($userId = null)
+    {
+        if ($userId !== null) {
+            $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with('roles')->findOrFail((int) $userId);
+            Gate::authorize('update', $usuario);
+        } else {
+            Gate::authorize('create', Usuario::class);
+        }
+
+        return view('form-template', [
+            'formComponent' => 'forms.usuario-form',
+            'formTitle' => 'Editar usuarios',
+            'params' => ['usuarioId' => $userId !== null ? (int) $userId : null],
+        ]);
+    }
+
     public function delete($id)
     {
-        $usuario = Usuario::find($id);
+        $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with('roles')->findOrFail($id);
+        $this->authorizeDeleteTarget($usuario);
         $usuario->delete();
-        return redirect()->route("dashboard");
+
+        return response()->json(['success' => 'Usuario eliminado con éxito.']);
+    }
+
+    public function destroy(Usuario|int|string $usuario)
+    {
+        $model = $usuario instanceof Usuario
+            ? $usuario->loadMissing('roles')
+            : Usuario::withoutGlobalScope('usuarioRetirado')->with('roles')->findOrFail((int) $usuario);
+
+        $this->authorizeDeleteTarget($model);
+        $model->delete();
+
+        return response()->json(['success' => 'Usuario eliminado con éxito.']);
+    }
+
+    public function bulkDestroy(Request $request)
+    {
+        Gate::authorize('deleteAny', Usuario::class);
+
+        $validated = $request->validate([
+            'ids' => 'required|array|min:1|max:200',
+            'ids.*' => 'integer|min:1',
+        ]);
+
+        $ids = array_values(array_unique(array_map('intval', $validated['ids'])));
+
+        $count = DB::transaction(function () use ($ids): int {
+            $usuarios = Usuario::withoutGlobalScope('usuarioRetirado')
+                ->with(['roles.permissions', 'permissions'])
+                ->whereIn('id', $ids)
+                ->lockForUpdate()
+                ->get();
+
+            foreach ($usuarios as $usuario) {
+                $this->authorizeDeleteTarget($usuario);
+            }
+
+            if ($usuarios->isEmpty()) {
+                return 0;
+            }
+
+            return Usuario::withoutGlobalScope('usuarioRetirado')
+                ->whereIn('id', $usuarios->pluck('id')->all())
+                ->delete();
+        });
+
+        return response()->json([
+            'success' => "Se han eliminado {$count} elementos correctamente.",
+            'count' => $count,
+        ]);
     }
 
     public function importForm()
     {
-        return view("usuarios.import");
+        Gate::authorize('create', Usuario::class);
+
+        return view('usuarios.import');
     }
 
     public function import(Request $request)
     {
+        Gate::authorize('create', Usuario::class);
+
         $request->validate([
-            "file" => "required|file|mimes:xlsx,csv|max:10240",
+            'file' => 'required|file|mimes:xlsx,csv|max:10240',
         ]);
 
         $transfer = app(ImportExportQueueService::class)->encolarImportacion(
             ImportExportQueueService::IMPORT_USUARIOS,
-            $request->file("file"),
+            $request->file('file'),
             requestedBy: auth()->id(),
         );
 
         return redirect()
-            ->route("usuarios")
-            ->with("success", "Importación de usuarios encolada correctamente.")
-            ->with("transfer_id", $transfer['id']);
+            ->route('usuarios')
+            ->with('success', 'Importación de usuarios encolada correctamente.')
+            ->with('transfer_id', $transfer['id']);
     }
 
     public function importTeachers(Request $request)
     {
+        Gate::authorize('create', Usuario::class);
+
         $request->validate([
-            "file" => "required|file|mimes:xlsx,csv|max:10240",
+            'file' => 'required|file|mimes:xlsx,csv|max:10240',
         ]);
 
         $transfer = app(ImportExportQueueService::class)->encolarImportacion(
             ImportExportQueueService::IMPORT_DOCENTES,
-            $request->file("file"),
+            $request->file('file'),
             requestedBy: auth()->id(),
         );
 
         return redirect()
-            ->route("usuarios")
-            ->with("success", "Importación de docentes encolada correctamente.")
-            ->with("transfer_id", $transfer['id']);
+            ->route('usuarios')
+            ->with('success', 'Importación de docentes encolada correctamente.')
+            ->with('transfer_id', $transfer['id']);
     }
 
     public function retirarUsuario(Request $request)
     {
-        $usuarioRetirado = UsuarioRetirado::updateOrCreate(
+        $validated = $request->validate([
+            'usuario_id' => 'required|integer|min:1',
+            'motivo_retiro' => 'required|string|max:500',
+        ]);
+
+        $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with('roles')->findOrFail((int) $validated['usuario_id']);
+
+        if (Auth::id() !== null && (int) $usuario->id === (int) Auth::id()) {
+            throw new AuthorizationException('No puedes retirar tu propio usuario.');
+        }
+
+        Gate::authorize('update', $usuario);
+
+        UsuarioRetirado::updateOrCreate(
             [
-                "usuario_id" => $request->usuario_id,
+                'usuario_id' => $usuario->id,
             ],
             [
-                "motivo_retiro" => $request->motivo_retiro,
+                'motivo_retiro' => $validated['motivo_retiro'],
             ],
         );
 
         return redirect()
-            ->route("usuarios")
-            ->with("success", "Usuario retirado correctamente.");
+            ->route('usuarios')
+            ->with('success', 'Usuario retirado correctamente.');
     }
+
     public function importGrades(Request $request)
     {
+        Gate::authorize('create', Usuario::class);
+
         $request->validate([
-            "file" => "required|file|mimes:xlsx,csv|max:10240",
+            'file' => 'required|file|mimes:xlsx,csv|max:10240',
         ]);
 
         $transfer = app(ImportExportQueueService::class)->encolarImportacion(
             ImportExportQueueService::IMPORT_GRADOS,
-            $request->file("file"),
+            $request->file('file'),
             requestedBy: auth()->id(),
         );
 
         return redirect()
-            ->route("usuarios")
-            ->with("success", "Importación de grados encolada correctamente.")
-            ->with("transfer_id", $transfer['id']);
+            ->route('usuarios')
+            ->with('success', 'Importación de grados encolada correctamente.')
+            ->with('transfer_id', $transfer['id']);
     }
 
     public function importChangePassword(Request $request)
     {
+        Gate::authorize('create', Usuario::class);
+
         $request->validate([
-            "file" => "required|file|mimes:xlsx,csv|max:10240",
+            'file' => 'required|file|mimes:xlsx,csv|max:10240',
         ]);
 
         $transfer = app(ImportExportQueueService::class)->encolarImportacion(
             ImportExportQueueService::IMPORT_CONTRASENAS,
-            $request->file("file"),
+            $request->file('file'),
             requestedBy: auth()->id(),
         );
 
         return redirect()
-            ->route("usuarios")
-            ->with("success", "Importación de contraseñas encolada correctamente.")
-            ->with("transfer_id", $transfer['id']);
+            ->route('usuarios')
+            ->with('success', 'Importación de contraseñas encolada correctamente.')
+            ->with('transfer_id', $transfer['id']);
     }
 
     public function template()
     {
+        Gate::authorize('create', Usuario::class);
+
         return response()->download(
             storage_path(
-                "app/public/templates/TEMPLATE_IMPORT_ESTUDIANTES_PADRES.xlsx",
+                'app/public/templates/TEMPLATE_IMPORT_ESTUDIANTES_PADRES.xlsx',
             ),
         );
     }
@@ -187,11 +326,19 @@ class UsuariosController extends Controller
 
     public function render()
     {
+        Gate::authorize('viewAny', Usuario::class);
+
         $this->getFilterData();
-        return view("usuarios", [
-            "grados" => $this->grados,
-            "grupos" => $this->grupos,
-            "roles" => $this->roles,
+
+        return view('usuarios', [
+            'grados' => $this->grados,
+            'grupos' => $this->grupos,
+            'roles' => $this->roles,
         ]);
+    }
+
+    private function authorizeDeleteTarget(Usuario $usuario): void
+    {
+        Gate::authorize('delete', $usuario);
     }
 }

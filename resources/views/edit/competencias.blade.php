@@ -71,24 +71,22 @@
         });
     });
 
+    const detachMateriaUrlTemplate = "{{ route('competencias.materias.detach', ['competencia' => $id, 'materia' => '__MATERIA_ID__']) }}";
+
     $('#editCompetences-table').on('click', '.delete', function(){
-        const competenciaId = "{{$id}}";
         const subjectId = $(this).data('id');
         deleteResource({
-            controllerName: 'CompetenciasService',
-            functionName: 'detachMateria',
-            resourceId: 
-            {
-                'competencia_id': competenciaId,
-                'materia_id': subjectId
-            },
+            url: detachMateriaUrlTemplate.replace('__MATERIA_ID__', subjectId),
+            method: 'DELETE',
             reloadTable: true,
             tableId: 'editCompetences-table'
-
         });
     });
 
-    const bulk = new Delete('editCompetences-table', 'CompetenciasService');
+    const bulk = new Delete('editCompetences-table', 'CompetenciasService', {
+        url: "{{ route('competencias.materias.bulk-detach', ['competencia' => $id]) }}",
+        method: 'POST',
+    });
     </script>
 
 

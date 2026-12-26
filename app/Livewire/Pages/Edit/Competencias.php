@@ -3,11 +3,11 @@
 namespace App\Livewire\Pages\Edit;
 
 use App\Http\Controllers\CompetenciasServiceController;
-use Livewire\Component;
 use App\Models\Competencia;
-use App\Models\NotaFinalMateria;
 use App\Services\CambiarCompetenciaPorcentajeService;
-use Yajra\DataTables\DataTables;
+use Illuminate\Support\Facades\Gate;
+use Livewire\Attributes\Locked;
+use Livewire\Component;
 
 /**
  * Clase Componente Competencias
@@ -17,47 +17,58 @@ class Competencias extends Component
 {
     // Propiedades para gestionar datos de competencias
     protected $competenceService;      // Servicio para manejar operaciones relacionadas con competencias
+
+    #[Locked]
     public $competenceId;
+
     public $competenceName;           // Almacena el nombre de la competencia
+
     public $competenceDescription;    // Almacena la descripción de la competencia
+
     public $periodoSelected;         // Período actualmente seleccionado
-    public $periodos;    
+
+    public $periodos;
+
     public $porcentaje;
-    public $subjectsAdded=[];            // Lista de períodos disponibles
-    public $subjectsSelected=[];   // Array de materias seleccionadas
+
+    public $subjectsAdded = [];      // Lista de materias a asociar
+
+    public $subjectsSelected = [];   // Array de materias seleccionadas
+
     public $subjects;                // Lista de materias disponibles
+
     public $search;                  // Término de búsqueda para filtrar materias
+
     public $errorMessage;
+
     public $successMessage;
+
+    #[Locked]
     public $actualizarNotas = false;
 
     /**
      * Método boot - Inicializa el componente con los servicios requeridos
      */
-    public function boot(CompetenciasServiceController $competenciasServiceController){
-        $this->competenceService = $competenciasServiceController; 
+    public function boot(CompetenciasServiceController $competenciasServiceController)
+    {
+        $this->competenceService = $competenciasServiceController;
     }
 
-    public function mount($competence){
-        $this->competenceId = $competence;
-        $this->getCurrentData($this->competenceId);
+    public function mount($competence)
+    {
+        $competenceModel = $this->fetchCompetenceWithRelations((int) $competence);
+        Gate::authorize('update', $competenceModel);
+
+        $this->competenceId = $competenceModel->id;
+        $this->mapCompetenceDataToProperties($this->transformCompetenceData($competenceModel));
     }
 
     /**
      * Maneja las actualizaciones de búsqueda obteniendo materias filtradas
-     */ 
+     */
     public function updatedSearch()
     {
         $this->subjects = $this->competenceService->getSubjects($this->search);
-    }
-
-    /**
-     * Recupera y procesa los datos actuales de la competencia
-     */
-    private function getCurrentData(int $id)
-    {
-        $competence = $this->fetchCompetenceWithRelations($id);
-        $this->mapCompetenceDataToProperties($this->transformCompetenceData($competence));
     }
 
     /**
@@ -83,10 +94,10 @@ class Competencias extends Component
         ];
     }
 
-    public function updatedPorcentaje(){
+    public function updatedPorcentaje()
+    {
         $this->actualizarNotas = true;
     }
-
 
     /**
      * Mapea las relaciones de materias a una estructura de array simplificada
@@ -120,10 +131,11 @@ class Competencias extends Component
      */
     public function createTable($id)
     {
-        $this->getCurrentData($id);
-       
-        
-        return DataTables()->of($this->subjectsSelected)
+        $competenceModel = $this->fetchCompetenceWithRelations((int) $id);
+        Gate::authorize('update', $competenceModel);
+        $this->mapCompetenceDataToProperties($this->transformCompetenceData($competenceModel));
+
+        return datatables()->of($this->subjectsSelected)
             ->addColumn('checkbox', $this->getCheckboxColumn())
             ->addColumn('actions', $this->getActionsColumn())
             ->rawColumns(['actions', 'checkbox'])
@@ -135,7 +147,7 @@ class Competencias extends Component
      */
     private function getCheckboxColumn()
     {
-        return function($subject) {
+        return function ($subject) {
             return sprintf(
                 '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="%s">',
                 $subject['id']
@@ -148,19 +160,20 @@ class Competencias extends Component
      */
     private function getActionsColumn()
     {
-        return function($subject) {
+        return function ($subject) {
             return sprintf(
                 '<button class="btn btn-xs btn-danger delete" data-id="%s">Delete</button>',
                 $subject['id']
             );
         };
     }
-    public function actualizarNota()
+
+    private function actualizarNota()
     {
         $competencia = Competencia::with('materias')
-        ->where('id', $this->competenceId)
-        ->first()
-        ->toArray();
+            ->where('id', $this->competenceId)
+            ->firstOrFail()
+            ->toArray();
         $materias = $competencia['materias'];
         $materiasArray = [];
         foreach ($materias as $materia) {
@@ -169,18 +182,23 @@ class Competencias extends Component
 
         $cambiarCompetenciaPorcentajeService = app(CambiarCompetenciaPorcentajeService::class);
         $cambiarCompetenciaPorcentajeService->changeCompetenciaPorcentaje($this->competenceId, $this->porcentaje, $materiasArray, $this->periodoSelected);
+
         return $competencia;
     }
 
     public function save()
     {
+        $competencia = Competencia::findOrFail($this->competenceId);
+        Gate::authorize('update', $competencia);
+
         $this->validate([
-            'competenceName' => 'required',
-            'competenceDescription' => 'required',
-            'periodoSelected' => 'required',
+            'competenceName' => 'required|string|max:255',
+            'competenceDescription' => 'required|string|max:1000',
+            'periodoSelected' => 'required|integer|min:1',
+            'porcentaje' => 'required|numeric|min:0|max:100',
+            'subjectsAdded' => 'nullable|array|max:200',
+            'subjectsAdded.*' => 'integer|min:1',
         ]);
-
-
 
         $request = [
             'id' => $this->competenceId,
@@ -191,14 +209,13 @@ class Competencias extends Component
             'materias' => $this->subjectsAdded,
         ];
 
-        
-        if($this->actualizarNotas){
-            $this->actualizarNota();
-         }
         $response = $this->competenceService->update($request);
-        $responseData = $response->getData(true); // Extraer datos como array
+        $responseData = $response->getData(true);
 
-       
+        if ($responseData['success'] && $this->actualizarNotas) {
+            $this->actualizarNota();
+            $this->actualizarNotas = false;
+        }
 
         // Reiniciar campos
         $this->reset('search', 'subjectsAdded');
@@ -206,13 +223,11 @@ class Competencias extends Component
         // Manejar la respuesta
         if ($responseData['success']) {
             $this->successMessage = 'Competencia guardada exitosamente.';
-            $this->errorMessage = ''; // Limpiar mensaje de error
+            $this->errorMessage = '';
         } else {
             $this->errorMessage = 'Error al guardar la competencia.';
-            $this->successMessage = ''; // Limpiar mensaje de éxito
+            $this->successMessage = '';
         }
-
-       
     }
 
     /**
@@ -220,9 +235,8 @@ class Competencias extends Component
      */
     public function render()
     {
-    
         $this->periodos = $this->competenceService->getPeriodo();
-        
+
         return view('livewire.pages.edit.competencias');
     }
 }

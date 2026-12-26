@@ -7,7 +7,9 @@
             <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
            
 
+            @canany(['create', 'deleteAny'], \App\Models\Competencia::class)
             <x-botones-header :createRoute="'create-competencia'"/>
+            @endcanany
             
         </div>
     </x-slot>
@@ -79,26 +81,34 @@
                 <table id="competencias-table" class="display w-full">
                     <thead>
                         <tr>
+                            @can('deleteAny', \App\Models\Competencia::class)
                             <th>
                                 <input type="checkbox" id="select-all" class="form-checkbox h-5 w-5 text-blue-600">
                             </th>
+                            @endcan
                             <th>ID</th>
                             <th>Nombre</th>
                             <th>Descripcion</th>
                             <th>Periodo</th>
                             <th>Porcentaje</th>
+                            @canany(['create', 'deleteAny'], \App\Models\Competencia::class)
                             <th>Acciones</th>
+                            @endcanany
                         </tr>
                     </thead>
                     <tfoot>
                         <tr>
+                            @can('deleteAny', \App\Models\Competencia::class)
                             <th></th>
+                            @endcan
                             <th>ID</th>
                             <th>Nombre</th>
                             <th>Descripcion</th>
                             <th>Periodo</th>
                             <th>Porcentaje</th>
+                            @canany(['create', 'deleteAny'], \App\Models\Competencia::class)
                             <th>Acciones</th>
+                            @endcanany
                         </tr>
                     </tfoot>
                 </table>
@@ -131,13 +141,17 @@
                     }
                 },
                 columns:[
+                    @can('deleteAny', \App\Models\Competencia::class)
                     {data:'checkbox', name: 'checkbox', orderable:false, searchable:false},
+                    @endcan
                     {data:'id', name:'id'},
                     {data:'nombre', name:'nombre'},
                     {data:'descripcion', name:'descripcion'},
                     {data:'periodo_id', name:'periodo_id'},
                     {data: 'porcentaje', name:'porcentaje'},
-                    {data:'actions', name:'actions', orderable:false, searchable:false}, 
+                    @canany(['create', 'deleteAny'], \App\Models\Competencia::class)
+                    {data:'actions', name:'actions', orderable:false, searchable:false},
+                    @endcanany
                 ]
             })
         })
@@ -154,17 +168,25 @@
             $('#competencias-table').DataTable().ajax.reload();
         })
 
-        const bulk = new Delete('competencias-table', 'Competencias');
+        @can('deleteAny', \App\Models\Competencia::class)
+        const bulk = new Delete('competencias-table', 'Competencia', {
+            url: "{{ route('competencias.bulk-destroy') }}",
+            method: 'POST',
+        });
+
+        const competenciaDestroyUrlTemplate = "{{ route('competencias.destroy', ['competencia' => '__ID__']) }}";
+
         $('#competencias-table').on('click', '.delete', function(){
             const competenciaId = $(this).data('id');
             deleteResource({
-                controllerName: 'Competencias',
-                resourceId: competenciaId,
+                url: competenciaDestroyUrlTemplate.replace('__ID__', competenciaId),
+                method: 'DELETE',
                 onSuccessCallback:() => {
                     $('#competencias-table').DataTable().ajax.reload();
                 }
             });
-        })
+        });
+        @endcan
     </script>
 
 </x-app-layout>

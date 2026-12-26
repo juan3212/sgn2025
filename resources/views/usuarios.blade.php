@@ -7,7 +7,9 @@
             <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
             <link  href="//cdn.datatables.net/2.2.2/css/dataTables.dataTables.min.css" rel="stylesheet">
 
-           <x-botones-header :createRoute="'create-user'"/>
+            @canany(['create', 'deleteAny'], \App\Models\Usuario::class)
+            <x-botones-header :createRoute="'create-user'"/>
+            @endcanany
 
         </div>
 
@@ -69,26 +71,34 @@
                 <table id="users-table" class="display">
                     <thead>
                         <tr>
+                            @can('deleteAny', \App\Models\Usuario::class)
                             <th><input type="checkbox" id="select-all" class="form-checkbox h-5 w-5 text-blue-600"></th>
+                            @endcan
                             <th>ID</th>
                             <th>Nombre</th>
                             <th>Apellido</th>
                             <th>Nuip</th>
                             <th>Grado</th>
                             <th>Grupo</th>
+                            @canany(['create', 'deleteAny'], \App\Models\Usuario::class)
                             <th>Acciones</th>
+                            @endcanany
                         </tr>
                     </thead>
                     <tfoot>
                         <tr>
+                            @can('deleteAny', \App\Models\Usuario::class)
                             <th></th>
+                            @endcan
                             <th>ID</th>
                             <th>Nombre</th>
                             <th>Apellido</th>
                             <th>Nuip</th>
                             <th>Grado</th>
                             <th>Grupo</th>
+                            @canany(['create', 'deleteAny'], \App\Models\Usuario::class)
                             <th>Acciones</th>
+                            @endcanany
                         </tr>
                     </tfoot>
                 </table>
@@ -123,33 +133,42 @@
                 }, // URL de la ruta que devuelve los datos JSON
 
                 columns: [ // Define las columnas de la tabla, deben coincidir con las columnas seleccionadas en el controlador
+                    @can('deleteAny', \App\Models\Usuario::class)
                     {data: 'checkbox', name: 'checkbox', orderable: false, searchable: false},
+                    @endcan
                     {data: 'id', name: 'id'},
                     {data: 'nombre', name: 'nombre'},
                     {data: 'apellido', name: 'apellido'},
                     {data: 'nuip', name: 'nuip'},
                     {data: 'grado', name: 'grado', searchable: false},
                     {data: 'grupo', name: 'grupo', searchable: false},
+                    @canany(['create', 'deleteAny'], \App\Models\Usuario::class)
                     {data: 'action', name: 'action', orderable: false, searchable: false}, // Columna de acciones, no se puede ordenar ni buscar
+                    @endcanany
                 ],
             });
         });
 
-        const bulk = new Delete([
-             'users-table',
-             'Usuario'
-        ]);
+        @can('deleteAny', \App\Models\Usuario::class)
+        const bulk = new Delete('users-table', 'Usuario', {
+            url: "{{ route('usuarios.bulk-destroy') }}",
+            method: 'POST',
+        });
 
-        $('#users-table').on('click', '.delete', function () {
+        const usuarioDestroyUrlTemplate = "{{ route('usuarios.destroy', ['usuario' => '__ID__']) }}";
+
+        $('#users-table').on('click', '.delete', function (event) {
+            event.preventDefault();
             const id = $(this).data('id');
             deleteResource({
-                controllerName: 'Usuarios',
-                resourceId: id,
+                url: usuarioDestroyUrlTemplate.replace('__ID__', id),
+                method: 'DELETE',
                 onSuccessCallback: () => {
                     $('#users-table').DataTable().ajax.reload();
                 },
             });
         });
+        @endcan
 
         $(document).ready(function () {
             $('.filter').on('change', function () {
