@@ -54,10 +54,13 @@ export class Delete {
                 $('#' + this.tableName).DataTable().ajax.reload();
                 
                 // Ocultar el botón de eliminar seleccionados
-                document.getElementById('delete-selected').classList.add('hidden');
+                document.getElementById('delete-selected')?.classList.add('hidden');
                 
                 // Deseleccionar el checkbox "Seleccionar todos"
-                document.getElementById('select-all').checked = false;
+                const selectAllCheckbox = document.getElementById('select-all');
+                if (selectAllCheckbox) {
+                    selectAllCheckbox.checked = false;
+                }
             });
         })
         .catch(error => {

@@ -8,6 +8,7 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
 
 class DeleteController extends Controller
 {
@@ -45,6 +46,13 @@ class DeleteController extends Controller
 
         if (! in_array($functionName, $allowedFunctions, true)) {
             return response()->json(['error' => 'Función no autorizada'], 403);
+        }
+
+        if ($controllerName === 'Materias') {
+            $request->validate([
+                'id' => 'required|integer|min:1',
+            ]);
+            $id = (int) $id;
         }
 
         if ($isService) {
@@ -104,11 +112,17 @@ class DeleteController extends Controller
             return response()->json(['error' => 'Modelo no autorizado'], 403);
         }
 
-        try {
-            if ($modelName === 'Materia') {
+        if ($modelName === 'Materia') {
+            try {
                 return app()->make(MateriasController::class)->bulkDestroy($request);
+            } catch (AuthorizationException $e) {
+                return response()->json(['error' => 'No autorizado para eliminar estos elementos'], 403);
+            } catch (ValidationException $e) {
+                throw $e;
             }
+        }
 
+        try {
             $modelClass = 'App\\Models\\'.$modelName;
 
             if (! class_exists($modelClass)) {

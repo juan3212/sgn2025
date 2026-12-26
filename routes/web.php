@@ -223,13 +223,13 @@ Route::get("tablaCompetenciasEdit/{id}", [
     ->name("tablaCompetenciasEdit");
 
 #edit materias
-Route::get("/edit/materias/{id}", function ($id) {
-    $materia = App\Models\Materia::findOrFail($id);
-    Illuminate\Support\Facades\Gate::authorize("update", $materia);
-
-    return view("edit.materias", ["id" => $id]);
-})
+Route::get("/edit/materias/{materia}", [
+    App\Http\Controllers\MateriasController::class,
+    "edit",
+])
+    ->whereNumber("materia")
     ->middleware(["auth"])
+    ->can("update", "materia")
     ->name("materias.edit");
 
 #edit actividades
@@ -256,12 +256,10 @@ Route::get("create-user", function () {
     ->middleware(["auth", "permission:administrar usuarios"])
     ->name("create-user");
 
-Route::get("create-materia", function () {
-    return view("form-template", [
-        "formComponent" => "forms.materias-form",
-        "formTitle" => "Agregar materias",
-    ]);
-})
+Route::get("create-materia", [
+    App\Http\Controllers\MateriasController::class,
+    "create",
+])
     ->middleware(["auth", "can:create," . App\Models\Materia::class])
     ->name("create-materia");
 
@@ -309,14 +307,14 @@ Route::post("generic-delete", [
     App\Http\Controllers\DeleteController::class,
     "delete",
 ])
-    ->middleware(["auth", "permission:administrar materias"])
+    ->middleware(["auth", "can:deleteAny," . App\Models\Materia::class])
     ->name("generic-delete");
 
 Route::post("bulk-delete", [
     App\Http\Controllers\DeleteController::class,
     "bulkDelete",
 ])
-    ->middleware(["auth", "permission:administrar materias"])
+    ->middleware(["auth", "can:deleteAny," . App\Models\Materia::class])
     ->name("bulk-delete");
 
 # Dashboard Administrador

@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\Materia;
 use App\Models\Periodo;
 use App\Models\Usuario;
+use App\Policies\MateriaPolicy;
 use App\Services\MostrarNotasService;
 use App\View\Components\progressBar;
 use Illuminate\Http\Request;
@@ -32,37 +33,29 @@ class MateriasController extends Controller
     public function __construct()
     {
         $this->mostrarNotasService = new MostrarNotasService;
-        $this->getUserData();
     }
 
     public function getUserData()
     {
-        $user = Auth::user();
-        $this->user = $user;
+        $this->resolveCurrentUser();
+        $this->grado = null;
+        $this->grupo = null;
 
-        if (! $user) {
-            $this->isAdmin = false;
-            $this->isTeacher = false;
-
+        if (! $this->user || $this->isAdmin) {
             return;
         }
 
-        $this->isAdmin = $user->hasRole(['Super-Admin', 'administrador']);
-        $this->isTeacher = $user->hasRole('profesor');
-
-        if (! $this->isAdmin) {
-            // Para usuarios no administradores, cargar su grado y grupo específicos
-            $userData = Usuario::with('grados', 'grupos')->find($user->id);
-            if ($userData && $userData->grados->isNotEmpty() && $userData->grupos->isNotEmpty()) {
-                $this->grado = $userData->grados[0];
-                $this->grupo = $userData->grupos[0];
-            }
+        // Para usuarios no administradores, cargar su grado y grupo específicos
+        $userData = Usuario::with('grados', 'grupos')->find($this->user->id);
+        if ($userData && $userData->grados->isNotEmpty() && $userData->grupos->isNotEmpty()) {
+            $this->grado = $userData->grados[0];
+            $this->grupo = $userData->grupos[0];
         }
     }
 
     public function loadData()
     {
-        $this->getUserData();
+        $this->resolveCurrentUser();
 
         $query = Materia::select(
             'materias.id',
@@ -79,16 +72,38 @@ class MateriasController extends Controller
             ->join('grados', 'materias.grado_id', '=', 'grados.id')
             ->join('grupos', 'materias.grupo_id', '=', 'grupos.id');
 
-        if ($this->isTeacher) {
-            $query->where('materias.profesor_id', $this->user->id);
+        if (! $this->user) {
+            return $query->whereRaw('1 = 0');
         }
 
-        if (! $this->isAdmin) {
-            if (isset($this->grado) && isset($this->grupo)) {
-                $query->where('materias.grado_id', $this->grado->id)
-                    ->where('materias.grupo_id', $this->grupo->id);
-            }
+        if ($this->isAdmin) {
+            return $query;
         }
+
+        $canManageMaterias = $this->user->can('administrar materias');
+        $canViewMaterias = $this->user->can('ver materias');
+
+        if (! $canManageMaterias && ! $canViewMaterias) {
+            return $query->whereRaw('1 = 0');
+        }
+
+        $userId = $this->user->id;
+        $query->where(function ($scope) use ($canManageMaterias, $canViewMaterias, $userId): void {
+            if ($canManageMaterias) {
+                $scope->where('materias.profesor_id', $userId);
+            }
+
+            if ($canViewMaterias) {
+                $method = $canManageMaterias ? 'orWhereExists' : 'whereExists';
+                $scope->{$method}(function ($subQuery) use ($userId): void {
+                    $subQuery->selectRaw('1')
+                        ->from('usuario_grado')
+                        ->where('usuario_grado.usuario_id', $userId)
+                        ->whereColumn('usuario_grado.grado_id', 'materias.grado_id')
+                        ->whereColumn('usuario_grado.grupo_id', 'materias.grupo_id');
+                });
+            }
+        });
 
         return $query;
     }
@@ -98,23 +113,32 @@ class MateriasController extends Controller
         Gate::authorize('viewAny', Materia::class);
 
         $query = $this->loadData();
+        $deleteAllowedCache = [];
+        $canDeleteMateria = static function (Materia $materia) use (&$deleteAllowedCache): bool {
+            $id = (int) $materia->id;
+            if (! array_key_exists($id, $deleteAllowedCache)) {
+                $deleteAllowedCache[$id] = Gate::allows('delete', $materia);
+            }
+
+            return $deleteAllowedCache[$id];
+        };
 
         return datatables()->eloquent($query)
-            ->addColumn('checkbox', function ($materia) {
-                if (! Gate::allows('delete', $materia)) {
+            ->addColumn('checkbox', function ($materia) use ($canDeleteMateria) {
+                if (! $canDeleteMateria($materia)) {
                     return '';
                 }
 
                 return '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="'.$materia->id.'">';
             })
-            ->addColumn('action', function ($materia) {
+            ->addColumn('action', function ($materia) use ($canDeleteMateria) {
                 $buttons = '';
 
                 if (Gate::allows('update', $materia)) {
                     $buttons .= '<a class="btn btn-xs btn-primary edit" href="/edit/materias/'.$materia->id.'">Edit</a>';
                 }
 
-                if (Gate::allows('delete', $materia)) {
+                if ($canDeleteMateria($materia)) {
                     $buttons .= ($buttons !== '' ? "\n                        " : '').'<button class="btn btn-xs btn-danger delete" data-id="'.$materia->id.'">Delete</button>';
                 }
 
@@ -132,6 +156,23 @@ class MateriasController extends Controller
             })
             ->rawColumns(['checkbox', 'action', 'notas'])
             ->make(true);
+    }
+
+    public function create()
+    {
+        Gate::authorize('create', Materia::class);
+
+        return view('form-template', [
+            'formComponent' => 'forms.materias-form',
+            'formTitle' => 'Agregar materias',
+        ]);
+    }
+
+    public function edit(Materia $materia)
+    {
+        Gate::authorize('update', $materia);
+
+        return view('edit.materias', ['id' => $materia->id]);
     }
 
     public function delete($id)
@@ -156,18 +197,19 @@ class MateriasController extends Controller
         Gate::authorize('deleteAny', Materia::class);
 
         $validated = $request->validate([
-            'ids' => 'required|array|min:1',
+            'ids' => 'required|array|min:1|max:200',
             'ids.*' => 'integer|min:1',
         ]);
 
         $ids = array_values(array_unique(array_map('intval', $validated['ids'])));
-        $materias = Materia::whereIn('id', $ids)->get();
 
-        foreach ($materias as $materia) {
-            Gate::authorize('delete', $materia);
-        }
+        $count = DB::transaction(function () use ($ids): int {
+            $materias = Materia::whereIn('id', $ids)->lockForUpdate()->get();
 
-        $count = DB::transaction(function () use ($materias): int {
+            foreach ($materias as $materia) {
+                Gate::authorize('delete', $materia);
+            }
+
             if ($materias->isEmpty()) {
                 return 0;
             }
@@ -192,7 +234,19 @@ class MateriasController extends Controller
 
     public function render()
     {
-        Gate::authorize('viewAny', Materia::class);
+        $user = Auth::user();
+        if (! $user instanceof Usuario) {
+            abort(403);
+        }
+
+        if (Gate::forUser($user)->denies('viewAny', Materia::class)) {
+            $fallbackRoute = $this->resolveFallbackHomeRoute($user);
+            if ($fallbackRoute !== null) {
+                return redirect()->route($fallbackRoute);
+            }
+
+            abort(403);
+        }
 
         $this->getUserData();
         $periodo = $this->getPeriodo();
@@ -202,5 +256,54 @@ class MateriasController extends Controller
             'grado' => $this->grado,
             'grupo' => $this->grupo,
         ]);
+    }
+
+    private function resolveCurrentUser(): void
+    {
+        $user = Auth::user();
+        $this->user = $user;
+
+        if (! $user instanceof Usuario) {
+            $this->isAdmin = false;
+            $this->isTeacher = false;
+
+            return;
+        }
+
+        $this->isAdmin = MateriaPolicy::isAdminUser($user);
+        $this->isTeacher = ! $this->isAdmin && $user->hasRole('profesor');
+    }
+
+    private function resolveFallbackHomeRoute(Usuario $user): ?string
+    {
+        if ($user->can('administracion general')) {
+            return 'dashboard-administrador';
+        }
+
+        if ($user->can('administrar estudiantes')) {
+            return 'dashboard-estudiantes';
+        }
+
+        if ($user->can('administrar usuarios') && $user->can('ver usuarios')) {
+            return 'usuarios';
+        }
+
+        if ($user->can('administrar pagos')) {
+            return 'gestion-pagos';
+        }
+
+        if ($user->can('administrar roles')) {
+            return 'gestion-roles';
+        }
+
+        if ($user->can('administrar competencias')) {
+            return 'competencias';
+        }
+
+        if ($user->can('administrar periodos')) {
+            return 'periodos';
+        }
+
+        return null;
     }
 }

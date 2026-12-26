@@ -12,6 +12,8 @@ use App\Policies\MateriaPolicy;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
+use Livewire\Exceptions\MethodNotFoundException;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Livewire;
 use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
@@ -42,18 +44,26 @@ function seedMateriaPolicyFixtures(): array
     $permAdminMaterias = Permission::create(['name' => 'administrar materias', 'guard_name' => 'web']);
     $permVerMaterias = Permission::create(['name' => 'ver materias', 'guard_name' => 'web']);
     $permAdminEstudiantes = Permission::create(['name' => 'administrar estudiantes', 'guard_name' => 'web']);
+    $permAdminGeneral = Permission::create(['name' => 'administracion general', 'guard_name' => 'web']);
 
     Role::create(['name' => 'Super-Admin', 'guard_name' => 'web']);
     Role::create(['name' => 'administrador', 'guard_name' => 'web']);
+    Role::create(['name' => 'Administrador', 'guard_name' => 'web']);
 
     $profesorRole = Role::create(['name' => 'profesor', 'guard_name' => 'web']);
     $profesorRole->givePermissionTo($permAdminMaterias);
+
+    $docenteRole = Role::create(['name' => 'docente', 'guard_name' => 'web']);
+    $docenteRole->givePermissionTo($permAdminMaterias);
 
     $estudianteRole = Role::create(['name' => 'estudiante', 'guard_name' => 'web']);
     $estudianteRole->givePermissionTo($permVerMaterias);
 
     $padreRole = Role::create(['name' => 'padre', 'guard_name' => 'web']);
     $padreRole->givePermissionTo($permAdminEstudiantes);
+
+    $gestorGeneralRole = Role::create(['name' => 'gestor-general', 'guard_name' => 'web']);
+    $gestorGeneralRole->givePermissionTo($permAdminGeneral);
 
     $grado1Id = DB::table('grados')->insertGetId(['grado' => 'Primero']);
     $grado2Id = DB::table('grados')->insertGetId(['grado' => 'Segundo']);
@@ -216,6 +226,11 @@ test('MateriaPolicy se descubre automaticamente y aplica reglas por rol y titula
         ->and(Gate::forUser($fx['padre'])->allows('update', $fx['materiaA1']))->toBeFalse()
         ->and(Gate::forUser($fx['padre'])->allows('delete', $fx['materiaA1']))->toBeFalse()
         ->and(Gate::forUser($fx['padre'])->allows('deleteAny', Materia::class))->toBeFalse();
+
+    // Guardas contra propiedades null en Materia sin persistir
+    $materiaVacia = new Materia;
+    expect(Gate::forUser($fx['profesorA'])->allows('delete', $materiaVacia))->toBeFalse()
+        ->and(Gate::forUser($fx['estudiante'])->allows('view', $materiaVacia))->toBeFalse();
 });
 
 test('DELETE /materias/{materia} verifica MateriaPolicy para propietario, otro profesor, admin, estudiante y 404', function () {
@@ -260,11 +275,15 @@ test('DELETE /materias/{materia} verifica MateriaPolicy para propietario, otro p
         ->assertNotFound();
 });
 
-test('POST /materias/bulk-delete verifica MateriaPolicy atomicamente por lote', function () {
+test('POST /materias/bulk-delete verifica MateriaPolicy atomicamente, autenticacion, IDs inexistentes y limite maximo', function () {
     setupMateriaPolicySqliteSchema();
     $fx = seedMateriaPolicyFixtures();
 
     $this->withoutMiddleware(SetDatabaseConnection::class);
+
+    // Invitado -> 401
+    $this->postJson(route('materias.bulk-destroy'), ['ids' => [$fx['materiaA1']->id]])
+        ->assertUnauthorized();
 
     // Estudiante -> 403
     $this->actingAs($fx['estudiante'])
@@ -275,6 +294,17 @@ test('POST /materias/bulk-delete verifica MateriaPolicy atomicamente por lote', 
     $this->actingAs($fx['profesorA'])
         ->postJson(route('materias.bulk-destroy'), ['ids' => []])
         ->assertUnprocessable();
+
+    // Lote por encima del limite maximo (201 IDs) -> 422
+    $this->actingAs($fx['profesorA'])
+        ->postJson(route('materias.bulk-destroy'), ['ids' => range(1, 201)])
+        ->assertUnprocessable();
+
+    // IDs inexistentes -> 200 con count: 0
+    $this->actingAs($fx['profesorA'])
+        ->postJson(route('materias.bulk-destroy'), ['ids' => [999998, 999999]])
+        ->assertOk()
+        ->assertJson(['count' => 0]);
 
     // Lote mixto (propia + ajena) -> 403 y NO elimina ninguna
     $this->actingAs($fx['profesorA'])
@@ -309,11 +339,54 @@ test('POST /materias/bulk-delete verifica MateriaPolicy atomicamente por lote', 
     expect(Materia::find($fx['materiaB1']->id))->toBeNull();
 });
 
-test('rutas heredadas generic-delete y bulk-delete mantienen compatibilidad y aplican MateriaPolicy', function () {
+test('rutas heredadas generic-delete y bulk-delete mantienen compatibilidad, validan entrada y aplican MateriaPolicy', function () {
     setupMateriaPolicySqliteSchema();
     $fx = seedMateriaPolicyFixtures();
 
     $this->withoutMiddleware(SetDatabaseConnection::class);
+
+    // Estudiante y padre siguen bloqueados con 403 en rutas heredadas
+    $this->actingAs($fx['estudiante'])
+        ->postJson(route('generic-delete'), [
+            'controller' => 'Materias',
+            'functionName' => 'delete',
+            'id' => $fx['materiaA1']->id,
+        ])
+        ->assertForbidden();
+
+    $this->actingAs($fx['padre'])
+        ->postJson(route('bulk-delete'), [
+            'model' => 'Materia',
+            'functionName' => 'bulkDelete',
+            'ids' => [$fx['materiaA1']->id],
+        ])
+        ->assertForbidden();
+
+    // id no escalar (array) para Materias retorna 422 (no 500 TypeError)
+    $this->actingAs($fx['profesorA'])
+        ->postJson(route('generic-delete'), [
+            'controller' => 'Materias',
+            'functionName' => 'destroy',
+            'id' => [$fx['materiaA1']->id, $fx['materiaA2']->id],
+        ])
+        ->assertUnprocessable();
+
+    $this->actingAs($fx['profesorA'])
+        ->postJson(route('generic-delete'), [
+            'controller' => 'Materias',
+            'functionName' => 'delete',
+            'id' => 'no-numerico',
+        ])
+        ->assertUnprocessable();
+
+    // bulk-delete heredado con >200 IDs propaga 422 (no 500)
+    $this->actingAs($fx['profesorA'])
+        ->postJson(route('bulk-delete'), [
+            'model' => 'Materia',
+            'functionName' => 'bulkDelete',
+            'ids' => range(1, 201),
+        ])
+        ->assertUnprocessable();
 
     // generic-delete con functionName=delete: otro profesor -> 403
     $this->actingAs($fx['profesorB'])
@@ -366,56 +439,95 @@ test('rutas heredadas generic-delete y bulk-delete mantienen compatibilidad y ap
         ->assertOk();
     expect(Materia::find($fx['materiaA2']->id))->toBeNull();
 
-    // bulk-delete heredado para model=Materia: lote mixto -> 403 atomico
-    $materiaA3 = Materia::create([
+    // administrador (sin permiso explicito administrar materias) funciona en generic-delete y bulk-delete
+    $materiaParaAdmin1 = Materia::create([
         'materia_id' => $fx['baseMatId'],
         'grado_id' => $fx['grado1Id'],
         'grupo_id' => $fx['grupoAId'],
         'intensidad_horaria' => 2,
         'profesor_id' => $fx['profesorA']->id,
     ]);
+    $materiaParaAdmin2 = Materia::create([
+        'materia_id' => $fx['baseLenId'],
+        'grado_id' => $fx['grado1Id'],
+        'grupo_id' => $fx['grupoAId'],
+        'intensidad_horaria' => 2,
+        'profesor_id' => $fx['profesorA']->id,
+    ]);
 
+    $this->actingAs($fx['admin'])
+        ->postJson(route('generic-delete'), [
+            'controller' => 'Materias',
+            'functionName' => 'delete',
+            'id' => $materiaParaAdmin1->id,
+        ])
+        ->assertOk();
+    expect(Materia::find($materiaParaAdmin1->id))->toBeNull();
+
+    // bulk-delete heredado para model=Materia: lote mixto -> 403 atomico
     $this->actingAs($fx['profesorA'])
         ->postJson(route('bulk-delete'), [
             'model' => 'Materia',
             'functionName' => 'bulkDelete',
-            'ids' => [$materiaA3->id, $fx['materiaB1']->id],
+            'ids' => [$materiaParaAdmin2->id, $fx['materiaB1']->id],
         ])
         ->assertForbidden()
         ->assertJson(['error' => 'No autorizado para eliminar estos elementos']);
-    expect(Materia::find($materiaA3->id))->not->toBeNull()
+    expect(Materia::find($materiaParaAdmin2->id))->not->toBeNull()
         ->and(Materia::find($fx['materiaB1']->id))->not->toBeNull();
 
-    // bulk-delete heredado para Super-Admin elimina todas
-    $this->actingAs($fx['superAdmin'])
+    // bulk-delete heredado para administrador elimina todas
+    $this->actingAs($fx['admin'])
         ->postJson(route('bulk-delete'), [
             'model' => 'Materia',
             'functionName' => 'bulkDelete',
-            'ids' => [$materiaA3->id, $fx['materiaB1']->id],
+            'ids' => [$materiaParaAdmin2->id, $fx['materiaB1']->id],
         ])
         ->assertOk()
         ->assertJson(['count' => 2]);
-    expect(Materia::find($materiaA3->id))->toBeNull()
+    expect(Materia::find($materiaParaAdmin2->id))->toBeNull()
         ->and(Materia::find($fx['materiaB1']->id))->toBeNull();
 });
 
-test('rutas de lectura, creacion y edicion de materias y MateriasForm verifican MateriaPolicy', function () {
+test('dashboard redirige roles sin permisos de materias, materias/data es fail-closed y vista detalle verifica view', function () {
     setupMateriaPolicySqliteSchema();
     $fx = seedMateriaPolicyFixtures();
 
     $this->withoutMiddleware([SetDatabaseConnection::class, PaymentStatus::class]);
 
-    // dashboard y materias/data: denegado para padre, permitido para profesor y estudiante
-    $this->actingAs($fx['padre'])->get(route('dashboard'))->assertForbidden();
+    // Padre redirige a dashboard-estudiantes en / y /dashboard (sin 403), pero /materias/data responde 403
+    $this->actingAs($fx['padre'])->get(route('home'))->assertRedirect(route('dashboard-estudiantes'));
+    $this->actingAs($fx['padre'])->get(route('dashboard'))->assertRedirect(route('dashboard-estudiantes'));
     $this->actingAs($fx['padre'])->getJson(route('materias.data'))->assertForbidden();
 
+    // Rol con administracion general redirige a dashboard-administrador
+    $gestor = Usuario::create([
+        'nombre' => 'Sofia',
+        'apellido' => 'Gestora',
+        'nuip' => 94000007,
+        'correo' => 'gestora@example.test',
+        'password_hash' => 'secret',
+    ]);
+    $gestor->assignRole('gestor-general');
+    $this->actingAs($gestor)->get(route('dashboard'))->assertRedirect(route('dashboard-administrador'));
+
+    // Usuario sin ningun permiso recibe 403 en /dashboard
+    $sinPermisos = Usuario::create([
+        'nombre' => 'Nadie',
+        'apellido' => 'SinRol',
+        'nuip' => 94000008,
+        'correo' => 'sinrol@example.test',
+        'password_hash' => 'secret',
+    ]);
+    $this->actingAs($sinPermisos)->get(route('dashboard'))->assertForbidden();
+
+    // Dashboard para profesor incluye las rutas dedicadas
     $dashboardResponse = $this->actingAs($fx['profesorA'])->get(route('dashboard'));
     $dashboardResponse->assertOk()
         ->assertSee(route('materias.bulk-destroy'), false)
         ->assertSee(route('materias.destroy', ['materia' => '__ID__']), false);
 
-    $this->actingAs($fx['estudiante'])->get(route('dashboard'))->assertOk();
-
+    // GET /materias/data para profesor, estudiante, estudiante sin usuario_grado, docente (sin rol profesor) y Administrador (case-insensitive)
     $profData = $this->actingAs($fx['profesorA'])->getJson(route('materias.data'))
         ->assertOk()
         ->json('data');
@@ -430,44 +542,170 @@ test('rutas de lectura, creacion y edicion de materias y MateriasForm verifican 
         ->and($studentData[0]['checkbox'])->toBe('')
         ->and($studentData[0]['action'])->toBe('');
 
-    $adminData = $this->actingAs($fx['admin'])->getJson(route('materias.data'))
+    // Estudiante sin registro en usuario_grado -> 0 materias (fail-closed)
+    $estudianteSinGrado = Usuario::create([
+        'nombre' => 'Luis',
+        'apellido' => 'SinGrado',
+        'nuip' => 94000009,
+        'correo' => 'singrado@example.test',
+        'password_hash' => 'secret',
+    ]);
+    $estudianteSinGrado->assignRole('estudiante');
+    $sinGradoData = $this->actingAs($estudianteSinGrado)->getJson(route('materias.data'))
         ->assertOk()
         ->json('data');
-    expect(collect($adminData)->pluck('id')->all())
+    expect($sinGradoData)->toBe([]);
+
+    // Usuario no-admin con permiso administrar materias via rol docente (no profesor) -> solo sus propias materias (0 si no tiene)
+    $docenteSinMaterias = Usuario::create([
+        'nombre' => 'Elena',
+        'apellido' => 'Docente',
+        'nuip' => 94000010,
+        'correo' => 'docente@example.test',
+        'password_hash' => 'secret',
+    ]);
+    $docenteSinMaterias->assignRole('docente');
+    $docenteData = $this->actingAs($docenteSinMaterias)->getJson(route('materias.data'))
+        ->assertOk()
+        ->json('data');
+    expect($docenteData)->toBe([]);
+
+    // Rol Administrador (mayuscula inicial) ve todas las materias
+    $adminMayus = Usuario::create([
+        'nombre' => 'Mario',
+        'apellido' => 'AdminMayus',
+        'nuip' => 94000011,
+        'correo' => 'adminmayus@example.test',
+        'password_hash' => 'secret',
+    ]);
+    $adminMayus->assignRole('Administrador');
+    $adminMayusData = $this->actingAs($adminMayus)->getJson(route('materias.data'))
+        ->assertOk()
+        ->json('data');
+    expect(collect($adminMayusData)->pluck('id')->all())
         ->toEqualCanonicalizing([$fx['materiaA1']->id, $fx['materiaA2']->id, $fx['materiaB1']->id]);
 
-    // create-materia: permitido para admin y profesor, denegado para estudiante y padre
+    // Vista detalle GET /materia/{materia} verifica MateriaPolicy::view
+    $this->actingAs($fx['profesorA'])->get(route('materia', $fx['materiaA1']->id))->assertOk();
+    $this->actingAs($fx['profesorA'])->get(route('materia', $fx['materiaB1']->id))->assertForbidden();
+    $this->actingAs($fx['estudiante'])->get(route('materia', $fx['materiaA1']->id))->assertOk();
+    $this->actingAs($fx['estudiante'])->get(route('materia', $fx['materiaB1']->id))->assertForbidden();
+    $this->actingAs($fx['padre'])->get(route('materia', $fx['materiaA1']->id))->assertForbidden();
+    $this->actingAs($fx['admin'])->get(route('materia', $fx['materiaB1']->id))->assertOk();
+    $this->actingAs($fx['admin'])->get(route('materia', 999999))->assertNotFound();
+
+    // create-materia y edit/materias/{materia}
     $this->actingAs($fx['admin'])->get(route('create-materia'))->assertOk();
     $this->actingAs($fx['profesorA'])->get(route('create-materia'))->assertOk();
     $this->actingAs($fx['estudiante'])->get(route('create-materia'))->assertForbidden();
     $this->actingAs($fx['padre'])->get(route('create-materia'))->assertForbidden();
 
-    // edit/materias/{id}: permitido para admin y profesor titular, denegado para otro profesor y estudiante
     $this->actingAs($fx['admin'])->get(route('materias.edit', $fx['materiaB1']->id))->assertOk();
     $this->actingAs($fx['profesorA'])->get(route('materias.edit', $fx['materiaA1']->id))->assertOk();
     $this->actingAs($fx['profesorA'])->get(route('materias.edit', $fx['materiaB1']->id))->assertForbidden();
     $this->actingAs($fx['estudiante'])->get(route('materias.edit', $fx['materiaA1']->id))->assertForbidden();
     $this->actingAs($fx['superAdmin'])->get(route('materias.edit', 999999))->assertNotFound();
+});
 
-    // MateriasForm Livewire: estudiante no puede montar formulario de creacion
+test('MateriasForm bloquea propiedades Locked, metodos privados e inyeccion de teacher_id', function () {
+    setupMateriaPolicySqliteSchema();
+    $fx = seedMateriaPolicyFixtures();
+
+    // Estudiante no puede montar formulario de creacion
     $this->actingAs($fx['estudiante']);
     Livewire::test(MateriasForm::class)->assertForbidden();
 
-    // MateriasForm Livewire: propietario puede editar, otro profesor recibe 403 al montar y al manipular subjectId
+    // Profesor no puede montar materia ajena
     $this->actingAs($fx['profesorA']);
-    Livewire::test(MateriasForm::class, ['subjectId' => $fx['materiaA1']->id])
-        ->set('ih', 6)
-        ->call('submit')
-        ->assertHasNoErrors();
-    expect((int) $fx['materiaA1']->fresh()->intensidad_horaria)->toBe(6);
-
     Livewire::test(MateriasForm::class, ['subjectId' => $fx['materiaB1']->id])
         ->assertForbidden();
 
+    // Propiedades Locked (subjectId, isNewSubject, isTeacher) no se pueden manipular desde el cliente
+    expect(fn () => Livewire::test(MateriasForm::class, ['subjectId' => $fx['materiaA1']->id])
+        ->set('subjectId', $fx['materiaB1']->id))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    expect(fn () => Livewire::test(MateriasForm::class)
+        ->set('isNewSubject', false))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    expect(fn () => Livewire::test(MateriasForm::class)
+        ->set('isTeacher', false))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    // Metodos internos (getCurrentData, saveSubject, subjectAlreadyExist) no son invocables desde cliente (cierra IDOR)
+    expect(fn () => Livewire::test(MateriasForm::class)
+        ->call('getCurrentData', $fx['materiaB1']->id))
+        ->toThrow(MethodNotFoundException::class);
+
+    expect(fn () => Livewire::test(MateriasForm::class)
+        ->call('saveSubject', $fx['grupoAId']))
+        ->toThrow(MethodNotFoundException::class);
+
+    // Profesor intentando inyectar teacher_id de otro docente al editar sigue persistiendo su propio profesor_id
     Livewire::test(MateriasForm::class, ['subjectId' => $fx['materiaA1']->id])
-        ->set('subjectId', $fx['materiaB1']->id)
-        ->set('ih', 9)
+        ->set('teacher_id', $fx['profesorB']->id)
+        ->set('ih', 6)
         ->call('submit')
-        ->assertForbidden();
-    expect((int) $fx['materiaB1']->fresh()->intensidad_horaria)->toBe(5);
+        ->assertHasNoErrors();
+
+    $materiaA1Refreshed = $fx['materiaA1']->fresh();
+    expect((int) $materiaA1Refreshed->intensidad_horaria)->toBe(6)
+        ->and((int) $materiaA1Refreshed->profesor_id)->toBe($fx['profesorA']->id);
+
+    // Usuario no-admin con permiso administrar materias via rol docente (sin rol profesor) tambien queda forzado a su propio ID
+    $docente = Usuario::create([
+        'nombre' => 'Elena',
+        'apellido' => 'Docente',
+        'nuip' => 94000012,
+        'correo' => 'docente2@example.test',
+        'password_hash' => 'secret',
+    ]);
+    $docente->assignRole('docente');
+
+    $this->actingAs($docente);
+    Livewire::test(MateriasForm::class)
+        ->assertSet('isTeacher', true)
+        ->set('subjectSelected', $fx['baseLenId'])
+        ->set('ih', 4)
+        ->set('gradeSelected', $fx['grado2Id'])
+        ->set('classSelected', $fx['grupoAId'])
+        ->set('teacher_id', $fx['profesorB']->id)
+        ->call('submit')
+        ->assertHasNoErrors();
+
+    $creadaPorDocente = Materia::where('materia_id', $fx['baseLenId'])
+        ->where('grado_id', $fx['grado2Id'])
+        ->where('grupo_id', $fx['grupoAId'])
+        ->first();
+    expect($creadaPorDocente)->not->toBeNull()
+        ->and((int) $creadaPorDocente->profesor_id)->toBe($docente->id);
+
+    // Usuario con rol dual administrador + profesor se trata como admin (puede asignar otro docente)
+    $adminYProfesor = Usuario::create([
+        'nombre' => 'Dual',
+        'apellido' => 'AdminProf',
+        'nuip' => 94000013,
+        'correo' => 'dual@example.test',
+        'password_hash' => 'secret',
+    ]);
+    $adminYProfesor->assignRole(['administrador', 'profesor']);
+
+    $this->actingAs($adminYProfesor);
+    Livewire::test(MateriasForm::class)
+        ->assertSet('isTeacher', false)
+        ->set('subjectSelected', $fx['baseLenId'])
+        ->set('ih', 5)
+        ->set('gradeSelected', $fx['grado2Id'])
+        ->set('classSelected', $fx['grupoBId'])
+        ->set('teacher_id', $fx['profesorB']->id)
+        ->call('submit')
+        ->assertHasNoErrors();
+
+    $creadaPorDual = Materia::where('materia_id', $fx['baseLenId'])
+        ->where('grado_id', $fx['grado2Id'])
+        ->where('grupo_id', $fx['grupoBId'])
+        ->first();
+    expect($creadaPorDual)->not->toBeNull()
+        ->and((int) $creadaPorDual->profesor_id)->toBe($fx['profesorB']->id);
 });

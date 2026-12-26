@@ -2,9 +2,9 @@
     <x-slot name="header">
     <div class="flex flex-wrap justify-between">
             <h2 class="font-semibold text-xl text-gray-800 leading-tight">
-                @can('create', \App\Models\Materia::class)
+                @canany(['create', 'deleteAny'], \App\Models\Materia::class)
                 {{ __('MATERIAS: ') }}
-                @endcan
+                @endcanany
                 @if($grado && $grupo)
                 <span class="text-gray-800">{{ $grado->grado }} {{ $grupo->grupo }}</span>
                 @endif
@@ -18,9 +18,9 @@
             <link rel="stylesheet" href="/js/Datatables/datatables.css">
             
 
-            @can('create', \App\Models\Materia::class)
+            @canany(['create', 'deleteAny'], \App\Models\Materia::class)
             <x-botones-header :createRoute="'create-materia'"/>
-            @endcan
+            @endcanany
         </div>
     </x-slot>
 
@@ -49,23 +49,25 @@
                 <table id="materias-table" class="display">
                     <thead>
                         <tr>
-                            @can('create', \App\Models\Materia::class)
+                            @can('deleteAny', \App\Models\Materia::class)
                             <th><input type="checkbox" id="select-all" class="form-checkbox h-5 w-5 text-blue-600"></th>
-                            <th>ID</th>
                             @endcan
+                            @canany(['create', 'deleteAny'], \App\Models\Materia::class)
+                            <th>ID</th>
+                            @endcanany
                             <th>Materia</th>
-                            @can('create', \App\Models\Materia::class)
+                            @canany(['create', 'deleteAny'], \App\Models\Materia::class)
                             <th>Grado</th>
                             <th>Curso</th>
                             <th>Profesor</th>
-                            @endcan
+                            @endcanany
                             @can('ver notas')
                             <th>Notas</th>
                             @endcan
-                            @can('create', \App\Models\Materia::class)
+                            @canany(['create', 'deleteAny'], \App\Models\Materia::class)
                             <th>Intensidad horaria</th>
                             <th>Acciones</th> {{-- Columna opcional para acciones --}}
-                            @endcan
+                            @endcanany
                         </tr>
                     </thead>
                 </table>
@@ -89,23 +91,25 @@
                     scrollX: true,
                     ajax: "{{ route('materias.data') }}",
                     columns: [
-                        @can('create', \App\Models\Materia::class)
+                        @can('deleteAny', \App\Models\Materia::class)
                         {data: 'checkbox', name: 'checkbox', orderable: false, searchable: false},
-                        {data: 'id', name: 'id'},
                         @endcan
+                        @canany(['create', 'deleteAny'], \App\Models\Materia::class)
+                        {data: 'id', name: 'id'},
+                        @endcanany
                         {data: 'nombre_materia', name: 'nombre_materia'},
-                        @can('create', \App\Models\Materia::class)
+                        @canany(['create', 'deleteAny'], \App\Models\Materia::class)
                         {data: 'grado', name: 'grados.grado'},
                         {data: 'grupo', name: 'grupos.grupo'},
                         {data: 'nombre', name: 'usuarios.nombre'},
-                        @endcan
+                        @endcanany
                         @can('ver notas')
                         {data: 'notas', name: 'notas'},
                         @endcan
-                        @can('create', \App\Models\Materia::class)
+                        @canany(['create', 'deleteAny'], \App\Models\Materia::class)
                         {data: 'intensidad_horaria', name: 'intensidad_horaria'},
                         {data: 'action', name: 'action', orderable: false, searchable: false}
-                        @endcan
+                        @endcanany
                     ],
                     drawCallback: function(settings) {
                         // Asegúrate de que el evento de clic se adjunte después de cada redibujo
