@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Actividad;
+use App\Models\Competencia;
 use App\Models\Materia;
 use Exception;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -39,13 +40,13 @@ class DeleteController extends Controller
 
         $request->validate([
             'functionName' => 'required|string|regex:/^[A-Za-z0-9]+$/',
-            'id' => in_array($controllerName, ['Materias', 'Actividades'], true)
+            'id' => in_array($controllerName, ['Materias', 'Actividades', 'Competencias'], true)
                 ? 'required|integer|min:1'
                 : 'required',
         ]);
 
         $functionName = $request->functionName;
-        $id = in_array($controllerName, ['Materias', 'Actividades'], true)
+        $id = in_array($controllerName, ['Materias', 'Actividades', 'Competencias'], true)
             ? (int) $request->id
             : $request->id;
         $isService = $request->isService;
@@ -87,6 +88,8 @@ class DeleteController extends Controller
                 $result = $controllerInstance->destroy(Materia::findOrFail($id));
             } elseif (! $isService && $controllerName === 'Actividades' && $functionName === 'destroy') {
                 $result = $controllerInstance->destroy(Actividad::findOrFail($id));
+            } elseif (! $isService && $controllerName === 'Competencias' && $functionName === 'destroy') {
+                $result = $controllerInstance->destroy(Competencia::findOrFail($id));
             } else {
                 $result = $controllerInstance->$functionName($id);
             }
@@ -146,6 +149,14 @@ class DeleteController extends Controller
             }
         }
 
+        if ($modelName === 'Competencia') {
+            try {
+                return app()->make(CompetenciasController::class)->bulkDestroy($request);
+            } catch (AuthorizationException $e) {
+                return response()->json(['error' => 'No autorizado para eliminar estos elementos'], 403);
+            }
+        }
+
         try {
             $modelClass = 'App\\Models\\'.$modelName;
 
@@ -181,6 +192,12 @@ class DeleteController extends Controller
             return;
         }
 
+        if (in_array($controllerName, ['Competencias', 'CompetenciasService'], true)) {
+            Gate::authorize('deleteAny', Competencia::class);
+
+            return;
+        }
+
         Gate::authorize('deleteAny', Materia::class);
     }
 
@@ -188,6 +205,12 @@ class DeleteController extends Controller
     {
         if ($modelName === 'Actividad') {
             Gate::authorize('deleteAny', Actividad::class);
+
+            return;
+        }
+
+        if (in_array($modelName, ['Competencia', 'CompetenciaService'], true)) {
+            Gate::authorize('deleteAny', Competencia::class);
 
             return;
         }

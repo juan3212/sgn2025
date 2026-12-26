@@ -47,7 +47,7 @@ Route::get("competencias", [
     App\Http\Controllers\CompetenciasController::class,
     "render",
 ])
-    ->middleware(["auth", "verified", "permission:administrar competencias"])
+    ->middleware(["auth", "verified", "can:viewAny," . App\Models\Competencia::class])
     ->name("competencias");
 
 # boletines
@@ -127,6 +127,37 @@ Route::get("competencias/data", [
 ])
     ->middleware(["auth"])
     ->name("competencias.data");
+
+Route::delete("competencias/{competencia}", [
+    App\Http\Controllers\CompetenciasController::class,
+    "destroy",
+])
+    ->whereNumber("competencia")
+    ->middleware(["auth"])
+    ->name("competencias.destroy");
+
+Route::post("competencias/bulk-delete", [
+    App\Http\Controllers\CompetenciasController::class,
+    "bulkDestroy",
+])
+    ->middleware(["auth"])
+    ->name("competencias.bulk-destroy");
+
+Route::delete("competencias/{competencia}/materias/{materia}", [
+    App\Http\Controllers\CompetenciasController::class,
+    "detachMateria",
+])
+    ->whereNumber(["competencia", "materia"])
+    ->middleware(["auth"])
+    ->name("competencias.materias.detach");
+
+Route::post("competencias/{competencia}/materias/bulk-detach", [
+    App\Http\Controllers\CompetenciasController::class,
+    "bulkDetachMaterias",
+])
+    ->whereNumber("competencia")
+    ->middleware(["auth"])
+    ->name("competencias.materias.bulk-detach");
 
 #competencias de materia
 Route::get("competenciasMateria", [
@@ -235,7 +266,8 @@ Route::get("tablaCompetenciasEdit/{id}", [
     App\Livewire\Pages\Edit\Competencias::class,
     "createTable",
 ])
-    ->middleware(["auth", "permission:administrar competencias"])
+    ->whereNumber("id")
+    ->middleware(["auth"])
     ->name("tablaCompetenciasEdit");
 
 #edit materias
@@ -259,10 +291,13 @@ Route::get("/edit/actividades/{actividad}", [
     ->name("actividades.edit");
 
 #vistas tipo edit
-Route::get("/edit/competencias/{id}", function ($id) {
-    return view("edit.competencias", ["id" => $id]);
-})
-    ->middleware(["auth", "permission:administrar competencias"])
+Route::get("/edit/competencias/{competencia}", [
+    App\Http\Controllers\CompetenciasController::class,
+    "edit",
+])
+    ->whereNumber("competencia")
+    ->middleware(["auth"])
+    ->can("update", "competencia")
     ->name("competencias.edit");
 
 #mostrar formularios dinamicamente
@@ -282,13 +317,11 @@ Route::get("create-materia", [
     ->middleware(["auth", "can:create," . App\Models\Materia::class])
     ->name("create-materia");
 
-Route::get("create-competencia", function () {
-    return view("form-template", [
-        "formComponent" => "forms.competencias-form",
-        "formTitle" => "Agregar competencias",
-    ]);
-})
-    ->middleware(["auth", "permission:administrar competencias"])
+Route::get("create-competencia", [
+    App\Http\Controllers\CompetenciasController::class,
+    "create",
+])
+    ->middleware(["auth", "can:create," . App\Models\Competencia::class])
     ->name("create-competencia");
 
 Route::get("create-periodo/{id}", function ($id) {
