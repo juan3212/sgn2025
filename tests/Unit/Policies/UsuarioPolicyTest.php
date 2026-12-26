@@ -287,6 +287,8 @@ test('DELETE /usuarios/{usuario} y POST /usuarios/bulk-delete verifican UsuarioP
         'password_hash' => Hash::make('secret123'),
     ]);
     $retirado->assignRole('estudiante');
+    $retirado->retirado = true;
+    $retirado->save();
     DB::table('usuario_retirado')->insert([
         'usuario_id' => $retirado->id,
         'motivo_retiro' => 'Traslado',
@@ -517,6 +519,7 @@ test('rutas de listado, DataTables, creacion, edicion e importacion de usuarios 
         'motivo_retiro' => 'Traslado voluntario',
     ]));
     expect($retiroResp->getStatusCode())->toBe(302)
+        ->and((bool) DB::table('usuarios')->where('id', $fx['estudiante2']->id)->value('retirado'))->toBeTrue()
         ->and(DB::table('usuario_retirado')->where('usuario_id', $fx['estudiante2']->id)->exists())->toBeTrue();
 
     // Importaciones y plantilla verifican UsuarioPolicy::create
@@ -615,7 +618,8 @@ test('UsuarioForm bloquea propiedades Locked, metodos internos, escalada de role
         ->set('selectedEstado', 'false')
         ->call('submit')
         ->assertForbidden();
-    expect(DB::table('usuario_retirado')->where('usuario_id', $fx['admin']->id)->exists())->toBeFalse();
+    expect((bool) DB::table('usuarios')->where('id', $fx['admin']->id)->value('retirado'))->toBeFalse()
+        ->and(DB::table('usuario_retirado')->where('usuario_id', $fx['admin']->id)->exists())->toBeFalse();
 
     // Administrador no puede asignar Super-Admin
     Livewire::test(UsuarioForm::class)

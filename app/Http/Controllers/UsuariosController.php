@@ -6,7 +6,6 @@ use App\Exports\UsersExport;
 use App\Models\Grado;
 use App\Models\Grupo;
 use App\Models\Usuario;
-use App\Models\UsuarioRetirado;
 use App\Policies\MateriaPolicy;
 use App\Services\ExportDataService;
 use App\Services\ImportExportQueueService;
@@ -252,14 +251,7 @@ class UsuariosController extends Controller
 
         Gate::authorize('update', $usuario);
 
-        UsuarioRetirado::updateOrCreate(
-            [
-                'usuario_id' => $usuario->id,
-            ],
-            [
-                'motivo_retiro' => $validated['motivo_retiro'],
-            ],
-        );
+        $usuario->marcarComoRetirado($validated['motivo_retiro']);
 
         return redirect()
             ->route('usuarios')

@@ -87,6 +87,8 @@ test('getNotasEstudiantes carga notas en una sola consulta y maneja notas faltan
             'model_id' => $est->id,
         ]);
     }
+    $estRetirado->retirado = true;
+    $estRetirado->save();
     DB::table('usuario_retirado')->insert([
         'usuario_id' => $estRetirado->id,
         'motivo_retiro' => 'Retiro voluntario',

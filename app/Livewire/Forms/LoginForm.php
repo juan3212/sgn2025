@@ -33,8 +33,7 @@ class LoginForm extends Form
     {
         $this->ensureIsNotRateLimited();
 
-        $usuario = Usuario::withoutGlobalScope("usuarioRetirado")
-            ->where("nuip", $this->nuip)
+        $usuario = Usuario::where("nuip", $this->nuip)
             ->with("roles")
             ->with("bloqueos")
             ->first();

@@ -5,7 +5,6 @@ namespace App\Livewire\Forms;
 use App\Models\Grado;
 use App\Models\Usuario;
 use App\Models\UsuarioGrado;
-use App\Models\UsuarioRetirado;
 use App\Policies\UsuarioPolicy;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Support\Facades\Auth;
@@ -64,7 +63,7 @@ class UsuarioForm extends Component
         $this->usuarioId = $usuarioId !== null ? (int) $usuarioId : null;
 
         if ($this->usuarioId !== null) {
-            $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with(['retirados', 'roles'])->findOrFail($this->usuarioId);
+            $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with('roles')->findOrFail($this->usuarioId);
             Gate::authorize('update', $usuario);
             $this->populateFromUsuario($usuario);
         } else {
@@ -151,7 +150,7 @@ class UsuarioForm extends Component
     public function resetForm()
     {
         if ($this->usuarioId !== null) {
-            $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with(['retirados', 'roles'])->findOrFail($this->usuarioId);
+            $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with('roles')->findOrFail($this->usuarioId);
             Gate::authorize('update', $usuario);
             $this->populateFromUsuario($usuario);
 
@@ -178,8 +177,8 @@ class UsuarioForm extends Component
 
     private function populateFromUsuario(Usuario $usuario): void
     {
-        $this->estado = $usuario->retirados;
-        $this->selectedEstado = $usuario->retirados ? 'false' : 'true';
+        $this->estado = (bool) $usuario->retirado;
+        $this->selectedEstado = $usuario->retirado ? 'false' : 'true';
         $this->name = $usuario->nombre;
         $this->last_name = $usuario->apellido;
         $this->email = $usuario->correo ?? null;
@@ -190,7 +189,7 @@ class UsuarioForm extends Component
 
     private function updateUserInternal()
     {
-        $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with(['retirados', 'roles'])->findOrFail($this->usuarioId);
+        $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with('roles')->findOrFail($this->usuarioId);
         Gate::authorize('update', $usuario);
 
         $this->validate([
@@ -222,16 +221,13 @@ class UsuarioForm extends Component
                 $usuario->update($payload);
 
                 if ($this->selectedEstado === 'false') {
-                    UsuarioRetirado::firstOrCreate(
-                        ['usuario_id' => $usuario->id],
-                        ['motivo_retiro' => ' ']
-                    );
+                    $usuario->marcarComoRetirado();
                 } else {
-                    UsuarioRetirado::where('usuario_id', $usuario->id)->delete();
+                    $usuario->reactivar();
                 }
             });
 
-            $usuario->refresh()->load(['retirados', 'roles']);
+            $usuario->refresh()->load('roles');
             $this->populateFromUsuario($usuario);
             session()->flash('message', 'Usuario actualizado exitosamente');
         } catch (AuthorizationException|ValidationException $e) {

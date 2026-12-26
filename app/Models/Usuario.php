@@ -9,6 +9,7 @@ use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 use Spatie\Permission\Traits\HasRoles;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Support\Facades\DB;
 
 
 class Usuario extends Authenticatable
@@ -31,10 +32,15 @@ class Usuario extends Authenticatable
         'remember_token',
     ];
 
+    protected $attributes = [
+        'retirado' => false,
+    ];
+
     protected function casts(): array
     {
         return [
             'password_hash' => 'hashed',
+            'retirado' => 'boolean',
         ];
     }
 
@@ -109,10 +115,40 @@ class Usuario extends Authenticatable
         return $this->hasOne(UsuarioRetirado::class, 'usuario_id');
     }
 
+    public function marcarComoRetirado(?string $motivoRetiro = null): void
+    {
+        DB::transaction(function () use ($motivoRetiro): void {
+            $this->retirado = true;
+            $this->save();
+
+            if ($motivoRetiro !== null) {
+                UsuarioRetirado::updateOrCreate(
+                    ['usuario_id' => $this->id],
+                    ['motivo_retiro' => $motivoRetiro],
+                );
+            } else {
+                UsuarioRetirado::firstOrCreate(
+                    ['usuario_id' => $this->id],
+                    ['motivo_retiro' => ' '],
+                );
+            }
+        });
+    }
+
+    public function reactivar(): void
+    {
+        DB::transaction(function (): void {
+            $this->retirado = false;
+            $this->save();
+
+            UsuarioRetirado::where('usuario_id', $this->id)->delete();
+        });
+    }
+
     protected static function booted()
     {
-        static::addGlobalScope("usuarioRetirado", function (Builder $builder) {
-            $builder->whereDoesntHave('retirados');
+        static::addGlobalScope('usuarioRetirado', function (Builder $builder) {
+            $builder->where($builder->qualifyColumn('retirado'), false);
         });
     }
 }

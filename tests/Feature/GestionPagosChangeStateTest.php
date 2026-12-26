@@ -157,6 +157,7 @@ class GestionPagosChangeStateTest extends TestCase
             $table->bigInteger('nuip')->unique();
             $table->string('correo')->nullable();
             $table->string('password_hash');
+            $table->boolean('retirado')->default(false);
             $table->rememberToken();
             $table->timestamps();
         });
