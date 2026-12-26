@@ -2,162 +2,151 @@
 
 namespace App\Livewire\Forms;
 
-use Livewire\Component;
-use App\Models\Usuario;
-use Illuminate\Support\Facades\Hash;
-use Spatie\Permission\Models\Role;
 use App\Models\Grado;
+use App\Models\Usuario;
 use App\Models\UsuarioGrado;
 use App\Models\UsuarioRetirado;
+use App\Policies\UsuarioPolicy;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Gate;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
+use Livewire\Component;
+use Spatie\Permission\Models\Role;
 
 class UsuarioForm extends Component
 {
+    #[Locked]
     public $usuarioId;
-    protected $currentPassword;
+
     public $estado;
+
     public $selectedEstado;
+
     public $name;
+
     public $last_name;
+
     public $email;
+
     public $nuip;
+
     public $password;
+
     public $roles;
+
     public $roleSelected;
+
     public $grades;
+
     public $selectedGrade;
+
     public $classes;
+
     public $selectedClass;
 
     public function boot()
     {
-        $this->roles = Role::all();
+        $user = Auth::user();
+        $this->roles = $user instanceof Usuario
+            ? Role::all()->filter(static fn (Role $role): bool => UsuarioPolicy::canAssignRole($user, $role->name))->values()
+            : collect();
     }
 
     public function mount($usuarioId = null)
     {
-        $this->usuarioId = $usuarioId;
-        $usuario = $this->getUsuario();
-        if ($usuario) {
+        $this->usuarioId = $usuarioId !== null ? (int) $usuarioId : null;
+
+        if ($this->usuarioId !== null) {
+            $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with(['retirados', 'roles'])->findOrFail($this->usuarioId);
+            Gate::authorize('update', $usuario);
+
+            $this->estado = $usuario->retirados;
+            $this->selectedEstado = $usuario->retirados ? 'false' : 'true';
             $this->name = $usuario->nombre;
             $this->last_name = $usuario->apellido;
             $this->email = $usuario->correo ?? null;
             $this->nuip = $usuario->nuip;
-            $this->password = $usuario->password_hash;
-            $this->currentPassword = $usuario->password_hash;
-            $this->roleSelected = $usuario->roles->first()->name;
+            $this->password = '';
+            $this->roleSelected = $usuario->roles->first()?->name;
+        } else {
+            Gate::authorize('create', Usuario::class);
         }
-    }
-
-    private function getUsuario()
-    {
-        if ($this->usuarioId) {
-            $usuario = Usuario::with("retirados")->find($this->usuarioId);
-            $role = $usuario->roles->first();
-            $this->estado = $usuario->retirados;
-            return $usuario;
-        }
-        return null;
     }
 
     public function submit()
     {
-        if ($this->usuarioId) {
-            return $this->updateUser();
+        if ($this->usuarioId !== null) {
+            return $this->updateUserInternal();
         }
-        try {
+
+        Gate::authorize('create', Usuario::class);
+
+        $this->validate([
+            'name' => 'string|required',
+            'last_name' => 'required',
+            'nuip' => 'required|numeric',
+            'password' => 'required|min:8',
+            'roleSelected' => 'required|string|exists:roles,name',
+        ]);
+
+        $actor = Auth::user();
+        if (! $actor instanceof Usuario || ! UsuarioPolicy::canAssignRole($actor, (string) $this->roleSelected)) {
+            abort(403, 'No autorizado para asignar el rol seleccionado.');
+        }
+
+        if ($this->roleSelected === 'estudiante') {
             $this->validate([
-                "name" => "string|required",
-                "last_name" => "required",
-                "nuip" => "required|numeric",
-                "password" => "required|min:8",
-                "roleSelected" => "required",
+                'selectedGrade' => 'required|integer|min:1',
+                'selectedClass' => 'required|integer|min:1',
             ]);
+        }
 
-            $usuario = Usuario::create([
-                "nombre" => $this->name,
-                "apellido" => $this->last_name,
-                "correo" => $this->email,
-                "nuip" => $this->nuip,
-                "password_hash" => Hash::make($this->password),
-            ])->syncRoles($this->roleSelected);
+        try {
+            DB::transaction(function (): void {
+                $usuario = Usuario::create([
+                    'nombre' => $this->name,
+                    'apellido' => $this->last_name,
+                    'correo' => $this->email,
+                    'nuip' => $this->nuip,
+                    'password_hash' => Hash::make($this->password),
+                ])->syncRoles($this->roleSelected);
 
-            if ($this->roleSelected == "estudiante") {
-                $this->validate([
-                    "selectedGrade" => "required",
-                    "selectedClass" => "required",
-                ]);
-                UsuarioGrado::create([
-                    "usuario_id" => $usuario->id,
-                    "grado_id" => $this->selectedGrade,
-                    "grupo_id" => $this->selectedClass,
-                ]);
-            }
+                if ($this->roleSelected === 'estudiante') {
+                    UsuarioGrado::create([
+                        'usuario_id' => $usuario->id,
+                        'grado_id' => $this->selectedGrade,
+                        'grupo_id' => $this->selectedClass,
+                    ]);
+                }
+            });
 
-            session()->flash("message", "User created successfully.");
+            session()->flash('message', 'User created successfully.');
             $this->reset(
-                "name",
-                "last_name",
-                "email",
-                "nuip",
-                "password",
-                "roleSelected",
-                "selectedGrade",
-                "selectedClass",
+                'name',
+                'last_name',
+                'email',
+                'nuip',
+                'password',
+                'roleSelected',
+                'selectedGrade',
+                'selectedClass',
             );
+        } catch (AuthorizationException|ValidationException $e) {
+            throw $e;
         } catch (\Exception $e) {
-            session()->flash("error", "An error occurred: " . $e->getMessage());
-        }
-    }
-
-    public function updateUser()
-    {
-        try {
-            $this->validate([
-                "name" => "string|required",
-                "last_name" => "required",
-                "nuip" => "required|numeric",
-                "password" => "required|min:8",
-                "roleSelected" => "required",
-                "selectedEstado" => "required|in:true,false",
-            ]);
-
-            $usuario = Usuario::find($this->usuarioId);
-            $usuario->update([
-                "nombre" => $this->name,
-                "apellido" => $this->last_name,
-                "correo" => $this->email,
-                "nuip" => $this->nuip,
-                "password_hash" =>
-                    $this->password != $this->currentPassword
-                        ? Hash::make($this->password)
-                        : $this->currentPassword,
-            ]);
-            $usuario->syncRoles([$this->roleSelected]);
-
-            if ($this->selectedEstado == "false") {
-                UsuarioRetirado::create([
-                    "usuario_id" => $this->usuarioId,
-                    "motivo_retiro" => " ",
-                ]);
-            }
-
-            if ($this->selectedEstado == "true") {
-                UsuarioRetirado::where(
-                    "usuario_id",
-                    $this->usuarioId,
-                )->delete();
-            }
-
-            session()->flash("success", "Usuario actualizado exitosamente");
-            $this->resetForm();
-        } catch (\Exception $e) {
-            session()->flash("error", "An error occurred: " . $e->getMessage());
+            Log::error('Error al crear usuario', ['error' => $e->getMessage()]);
+            session()->flash('error', 'Ocurrió un error al crear el usuario.');
         }
     }
 
     public function updatedRoleSelected()
     {
-        if ($this->roleSelected == "estudiante") {
+        if ($this->roleSelected == 'estudiante') {
             $this->grades = Grado::all();
         } else {
             $this->grades = [];
@@ -166,11 +155,76 @@ class UsuarioForm extends Component
 
     public function resetForm()
     {
-        $this->reset();
+        $this->reset(
+            'name',
+            'last_name',
+            'email',
+            'nuip',
+            'password',
+            'roleSelected',
+            'selectedGrade',
+            'selectedClass',
+            'selectedEstado',
+        );
     }
 
     public function render()
     {
-        return view("livewire.forms.usuario-form");
+        return view('livewire.forms.usuario-form');
+    }
+
+    private function updateUserInternal()
+    {
+        $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with('roles')->findOrFail($this->usuarioId);
+        Gate::authorize('update', $usuario);
+
+        $this->validate([
+            'name' => 'string|required',
+            'last_name' => 'required',
+            'nuip' => 'required|numeric',
+            'password' => 'nullable|string|min:8',
+            'roleSelected' => 'required|string|exists:roles,name',
+            'selectedEstado' => 'required|in:true,false',
+        ]);
+
+        $actor = Auth::user();
+        if (! $actor instanceof Usuario || ! UsuarioPolicy::canAssignRole($actor, (string) $this->roleSelected)) {
+            abort(403, 'No autorizado para asignar el rol seleccionado.');
+        }
+
+        try {
+            $payload = [
+                'nombre' => $this->name,
+                'apellido' => $this->last_name,
+                'correo' => $this->email,
+                'nuip' => $this->nuip,
+            ];
+
+            if (filled($this->password)) {
+                $payload['password_hash'] = Hash::make($this->password);
+            }
+
+            $usuario->update($payload);
+            $usuario->syncRoles([$this->roleSelected]);
+
+            if ($this->selectedEstado == 'false') {
+                UsuarioRetirado::firstOrCreate(
+                    ['usuario_id' => $usuario->id],
+                    ['motivo_retiro' => ' ']
+                );
+            }
+
+            if ($this->selectedEstado == 'true') {
+                UsuarioRetirado::where('usuario_id', $usuario->id)->delete();
+            }
+
+            session()->flash('success', 'Usuario actualizado exitosamente');
+            $this->resetForm();
+        } catch (AuthorizationException|ValidationException $e) {
+            throw $e;
+        } catch (\Exception $e) {
+            Log::error('Error al actualizar usuario', ['error' => $e->getMessage()]);
+            session()->flash('error', 'Ocurrió un error al actualizar el usuario.');
+        }
     }
 }

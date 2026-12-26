@@ -40,7 +40,7 @@ Route::get("usuarios", [
     App\Http\Controllers\UsuariosController::class,
     "render",
 ])
-    ->middleware(["auth", "permission:administrar usuarios", "permission:ver usuarios"])
+    ->middleware(["auth", "can:viewAny," . App\Models\Usuario::class])
     ->name("usuarios");
 
 Route::get("competencias", [
@@ -96,6 +96,21 @@ Route::get("usuarios/data", [
 ])
     ->middleware(["auth"])
     ->name("user.data");
+
+Route::delete("usuarios/{usuario}", [
+    App\Http\Controllers\UsuariosController::class,
+    "destroy",
+])
+    ->whereNumber("usuario")
+    ->middleware(["auth"])
+    ->name("usuarios.destroy");
+
+Route::post("usuarios/bulk-delete", [
+    App\Http\Controllers\UsuariosController::class,
+    "bulkDestroy",
+])
+    ->middleware(["auth"])
+    ->name("usuarios.bulk-destroy");
 
 #materias
 Route::get("materias/data", [
@@ -253,13 +268,12 @@ Route::post("notas/saveComentarios", [
 ])->middleware(["auth", "permission:administrar notas"]);
 
 #edit usuarios
-Route::get("edit-user/{userId?}", function ($userId = null) {
-    return view("form-template", [
-        "formComponent" => "forms.usuario-form",
-        "formTitle" => "Editar usuarios",
-        "params" => ["usuarioId" => $userId],
-    ]);
-});
+Route::get("edit-user/{userId?}", [
+    App\Http\Controllers\UsuariosController::class,
+    "edit",
+])
+    ->whereNumber("userId")
+    ->middleware(["auth"]);
 
 #edit competencias
 Route::get("tablaCompetenciasEdit/{id}", [
@@ -301,13 +315,11 @@ Route::get("/edit/competencias/{competencia}", [
     ->name("competencias.edit");
 
 #mostrar formularios dinamicamente
-Route::get("create-user", function () {
-    return view("form-template", [
-        "formComponent" => "forms.usuario-form",
-        "formTitle" => "Agregar usuarios",
-    ]);
-})
-    ->middleware(["auth", "permission:administrar usuarios"])
+Route::get("create-user", [
+    App\Http\Controllers\UsuariosController::class,
+    "create",
+])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("create-user");
 
 Route::get("create-materia", [
@@ -442,34 +454,34 @@ Route::get("usuarios/import", [
     App\Http\Controllers\UsuariosController::class,
     "importForm",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import.form");
 Route::post("usuarios/import", [
     App\Http\Controllers\UsuariosController::class,
     "import",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import");
 
 Route::post("usuarios/import-change-password", [
     App\Http\Controllers\UsuariosController::class,
     "importChangePassword",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import.change-password");
 
 Route::post("usuarios/import-teachers", [
     App\Http\Controllers\UsuariosController::class,
     "importTeachers",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import.teachers");
 
 Route::post("usuarios/import-grades", [
     App\Http\Controllers\UsuariosController::class,
     "importGrades",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.import.grades");
 
 # rutas para template de importacion de usuarios
@@ -477,7 +489,7 @@ Route::get("users/template", [
     App\Http\Controllers\UsuariosController::class,
     "template",
 ])
-    ->middleware(["auth", "permission:administrar usuarios"])
+    ->middleware(["auth", "can:create," . App\Models\Usuario::class])
     ->name("users.template");
 
 Route::get(

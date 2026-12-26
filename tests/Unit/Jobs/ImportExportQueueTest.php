@@ -1003,6 +1003,14 @@ class ImportExportQueueTest extends TestCase
             ['id' => 4, 'name' => 'Super-Admin', 'guard_name' => 'web'],
         ]);
 
+        DB::table('permissions')->insert([
+            ['id' => 1, 'name' => 'ver usuarios', 'guard_name' => 'web'],
+        ]);
+
+        DB::table('role_has_permissions')->insert([
+            ['permission_id' => 1, 'role_id' => 1],
+        ]);
+
         DB::table('grados')->insert([
             ['id' => 1, 'grado' => '10'],
             ['id' => 2, 'grado' => '11'],
