@@ -195,12 +195,14 @@ body {
 
     {{-- Lógica de evaluación (Replicando JS function evaluation) --}}
     @php
-        function getDesempeno($grade) {
-            if ($grade >= 1 && $grade < 6) return 'BAJO';
-            if ($grade >= 6 && $grade < 8) return 'BASICO';
-            if ($grade >= 8 && $grade < 9.3) return 'ALTO';
-            if ($grade >= 9.3) return 'SUPERIOR';
-            return 'N/A';
+        if (! function_exists('getDesempeno')) {
+            function getDesempeno($grade) {
+                if ($grade >= 1 && $grade < 6) return 'BAJO';
+                if ($grade >= 6 && $grade < 8) return 'BASICO';
+                if ($grade >= 8 && $grade < 9.3) return 'ALTO';
+                if ($grade >= 9.3) return 'SUPERIOR';
+                return 'N/A';
+            }
         }
     @endphp
 
@@ -265,7 +267,7 @@ body {
                     </table>
                 @endif
             @endforeach
-            <table id="subject-{{ $groupType }}">
+            <table id="subject-promedio-general">
                 <thead>
                     <tr>
                         <th colspan="3" style="text-align: left; border: 1px solid black; border-bottom: 1px solid black;">
@@ -327,7 +329,7 @@ body {
 
 
         document.querySelectorAll('.nota').forEach(element => {
-            let grade = {{ $estudiante->grados[0]->id}};
+            let grade = {{ $estudiante->grados->first()?->id ?? 0 }};
             if(grade < 4){
             let nota = element.textContent;
             console.log(nota);

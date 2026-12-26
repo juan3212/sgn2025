@@ -3,22 +3,33 @@
 namespace App\Livewire\Matriculas\Components;
 
 use App\Models\UsuarioInfoMedica;
+use App\Services\MatriculaAuthorizationService;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class InfoMedica extends Component
 {
+    #[Locked]
     public $estudianteId;
+
+    #[Locked]
     public $infoMedicaId;
+
     public $rh;
+
     public $eps;
+
     public $enfermedades;
+
     public $alergias;
+
     public $medicamentos;
 
     public function mount()
     {
+        $this->authorizeEstudiante();
         $this->getInfoMedica();
     }
 
@@ -39,6 +50,8 @@ class InfoMedica extends Component
     #[On('saveData')]
     public function saveInfoMedica()
     {
+        $this->authorizeEstudiante();
+
         try {
             $this->validate([
                 'rh' => 'required|string|max:20',
@@ -96,5 +109,12 @@ class InfoMedica extends Component
     public function render()
     {
         return view('livewire.matriculas.components.info-medica');
+    }
+
+    private function authorizeEstudiante(): void
+    {
+        app(MatriculaAuthorizationService::class)->authorizeEstudiante(
+            $this->estudianteId !== null ? (int) $this->estudianteId : null
+        );
     }
 }

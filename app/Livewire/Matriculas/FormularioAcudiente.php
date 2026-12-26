@@ -4,9 +4,11 @@ namespace App\Livewire\Matriculas;
 
 use App\Livewire\Forms\AcudienteForm;
 use App\Models\Usuario;
+use App\Services\MatriculaAuthorizationService;
 use App\Services\MatriculaValidationService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Component;
 use Livewire\WithFileUploads;
 
@@ -14,6 +16,7 @@ class FormularioAcudiente extends Component
 {
     use WithFileUploads;
 
+    #[Locked]
     public $estudianteId;
 
     // Instancia del Form Object
@@ -25,11 +28,14 @@ class FormularioAcudiente extends Component
     public function mount($estudianteId)
     {
         $this->estudianteId = $estudianteId;
+        $this->authorizeEstudiante();
         $this->cargarAcudientes();
     }
 
     public function cargarAcudientes()
     {
+        $this->authorizeEstudiante();
+
         $validator = app(MatriculaValidationService::class);
 
         $registros = Usuario::select('usuarios.id', 'nombre', 'apellido', 'nuip', 'parentesco')
@@ -73,6 +79,8 @@ class FormularioAcudiente extends Component
 
     public function guardar()
     {
+        $this->authorizeEstudiante();
+
         $acudientes = DB::table('usuario_has_child')->where('child_id', $this->estudianteId)->get();
         $usuarioActual = Usuario::where('nuip', trim((string) $this->form->numero_documento))->first();
         $acudienteIdActual = $this->form->acudienteId ?: ($usuarioActual?->id);
@@ -109,8 +117,10 @@ class FormularioAcudiente extends Component
 
     public function guardarContacto()
     {
+        $this->authorizeEstudiante();
+
         $guardado = $this->form->guardarContacto();
-        if (!$guardado) {
+        if (! $guardado) {
             $this->dispatch('showAlert', [
                 'type' => 'info',
                 'message' => 'El contacto diligenciado se guardará automáticamente al hacer clic en "Guardar y Agregar a la Lista".',
@@ -122,12 +132,16 @@ class FormularioAcudiente extends Component
 
     public function quitarContacto($id)
     {
+        $this->authorizeEstudiante();
+
         $this->form->quitarContacto($id);
         $this->cargarAcudientes();
     }
 
     public function quitarAcudiente($id)
     {
+        $this->authorizeEstudiante();
+
         DB::table('usuario_has_child')
             ->where('parent_id', $id)
             ->where('child_id', $this->estudianteId)
@@ -140,5 +154,12 @@ class FormularioAcudiente extends Component
     public function render()
     {
         return view('livewire.matriculas.formulario-acudiente');
+    }
+
+    private function authorizeEstudiante(): void
+    {
+        app(MatriculaAuthorizationService::class)->authorizeEstudiante(
+            $this->estudianteId !== null ? (int) $this->estudianteId : null
+        );
     }
 }

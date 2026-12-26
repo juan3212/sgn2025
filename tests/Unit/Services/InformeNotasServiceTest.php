@@ -25,7 +25,7 @@ use Throwable;
  * Tests de equivalencia y regresión para InformeNotasService y eliminación de
  * instancias directas `new Controller()` en servicios y componentes Livewire (Fase B3).
  *
- * Usa DatabaseTransactions sobre la BD configurada en .env (sin RefreshDatabase).
+ * Usa DatabaseTransactions sobre la BD aislada `sgn_test` (vía phpunit.xml, sin RefreshDatabase).
  */
 class InformeNotasServiceTest extends TestCase
 {
@@ -42,8 +42,14 @@ class InformeNotasServiceTest extends TestCase
 
     private function assignRoleByName(int $usuarioId, string $roleName): void
     {
-        $roleId = DB::table('roles')->where('name', $roleName)->value('id');
-        $this->assertNotNull($roleId, "Rol no encontrado en BD: {$roleName}");
+        // La BD de pruebas (sgn_test) no trae roles sembrados: se crean si faltan (revierte DatabaseTransactions).
+        $roleId = DB::table('roles')->where('name', $roleName)->value('id')
+            ?? DB::table('roles')->insertGetId([
+                'name' => $roleName,
+                'guard_name' => 'web',
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
 
         DB::table('model_has_roles')->insertOrIgnore([
             'role_id' => $roleId,
@@ -163,6 +169,10 @@ class InformeNotasServiceTest extends TestCase
             ['estudiante_id' => $estA, 'materia_id' => $mat2['id'], 'periodo_id' => $periodoId, 'nota_final' => 5.5, 'created_at' => now(), 'updated_at' => now()],
             ['estudiante_id' => $estA, 'materia_id' => $mat4['id'], 'periodo_id' => $periodoId, 'nota_final' => 6.5, 'created_at' => now(), 'updated_at' => now()],
         ]);
+
+        $adminId = $this->createUsuario('admin_b3_eq', 'Admin');
+        $this->assignRoleByName($adminId, 'administrador');
+        $this->actingAs(Usuario::findOrFail($adminId));
 
         $informeService = app(InformeNotasService::class);
         $exportDataService = app(ExportDataService::class);
@@ -293,6 +303,10 @@ class InformeNotasServiceTest extends TestCase
             ['estudiante_id' => $estId, 'materia_id' => $mat['id'], 'periodo_id' => $p1, 'nota_final' => 4.0, 'created_at' => now(), 'updated_at' => now()],
             ['estudiante_id' => $estId, 'materia_id' => $mat['id'], 'periodo_id' => $p2, 'nota_final' => 9.0, 'created_at' => now(), 'updated_at' => now()],
         ]);
+
+        $adminId = $this->createUsuario('admin_b3_acc', 'Admin');
+        $this->assignRoleByName($adminId, 'administrador');
+        $this->actingAs(Usuario::findOrFail($adminId));
 
         $service = app(InformeNotasService::class);
         $controller = new informesController;

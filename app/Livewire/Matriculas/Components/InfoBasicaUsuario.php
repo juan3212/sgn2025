@@ -3,30 +3,46 @@
 namespace App\Livewire\Matriculas\Components;
 
 use App\Models\Usuario;
+use App\Services\MatriculaAuthorizationService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class InfoBasicaUsuario extends Component
 {
+    #[Locked]
     public $estudianteId;
+
     public $nombre;
+
     public $apellido;
+
     public $documentoTipo;
+
     public $departamentoExpedicion;
+
     public $municipioExpedicion;
+
     public $numeroDocumento;
+
     public $fechaNacimiento;
+
     public $departamentoNacimiento;
+
     public $municipioNacimiento;
+
     public $sexo;
+
     public $valueUbicacionNacimiento = [];
+
     public $valueUbicacionExpedicion = [];
 
     public function mount()
     {
+        $this->authorizeEstudiante();
         $this->searchUser();
     }
 
@@ -88,6 +104,8 @@ class InfoBasicaUsuario extends Component
     #[On('saveData')]
     public function saveUsuario()
     {
+        $this->authorizeEstudiante();
+
         try {
             $this->validate([
                 'nombre' => 'required|string|max:255',
@@ -193,5 +211,12 @@ class InfoBasicaUsuario extends Component
     public function render()
     {
         return view('livewire.matriculas.components.info-basica-usuario');
+    }
+
+    private function authorizeEstudiante(): void
+    {
+        app(MatriculaAuthorizationService::class)->authorizeEstudiante(
+            $this->estudianteId !== null ? (int) $this->estudianteId : null
+        );
     }
 }

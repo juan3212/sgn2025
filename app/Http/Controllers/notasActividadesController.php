@@ -2,14 +2,14 @@
 
 namespace App\Http\Controllers;
 
-use Illuminate\Http\Request;
 use App\Models\Actividad;
-use App\Models\Usuario;
+use App\Models\Materia;
 use App\Models\Nota;
+use App\Models\Usuario;
+use App\Services\NotaFinalService;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Validator;
-use App\Models\Materia;
-use App\Services\NotaFinalService;
 
 class notasActividadesController extends Controller
 {
@@ -17,10 +17,15 @@ class notasActividadesController extends Controller
     private const MAX_BATCH_SIZE = 2000;
 
     public $materia_id;
+
     public $competencia_id;
+
     public $grado;
+
     public $grupo;
+
     public $actividades;
+
     public $materia;
 
     public function getNotasEstudiantes()
@@ -28,24 +33,24 @@ class notasActividadesController extends Controller
         $this->getActividades();
 
         $actividades = Actividad::whereIn(
-            "id",
-            $this->actividades["actividades_id"],
+            'id',
+            $this->actividades['actividades_id'],
         )->get();
 
         $estudiantes = Usuario::select(
-            "usuarios.id",
-            "usuarios.nombre",
-            "usuarios.apellido",
+            'usuarios.id',
+            'usuarios.nombre',
+            'usuarios.apellido',
         )
-            ->join("usuario_grado", function ($join) {
-                $join->on("usuarios.id", "=", "usuario_grado.usuario_id");
+            ->join('usuario_grado', function ($join) {
+                $join->on('usuarios.id', '=', 'usuario_grado.usuario_id');
             })
-            ->join("model_has_roles", function ($join) {
-                $join->on("usuarios.id", "=", "model_has_roles.model_id");
+            ->join('model_has_roles', function ($join) {
+                $join->on('usuarios.id', '=', 'model_has_roles.model_id');
             })
-            ->where("usuario_grado.grado_id", $this->grado)
-            ->where("usuario_grado.grupo_id", $this->grupo)
-            ->where("model_has_roles.role_id", 2)
+            ->where('usuario_grado.grado_id', $this->grado)
+            ->where('usuario_grado.grupo_id', $this->grupo)
+            ->where('model_has_roles.role_id', 2)
             ->get();
 
         $estudianteIds = $estudiantes->pluck('id')->unique()->values()->all();
@@ -85,44 +90,61 @@ class notasActividadesController extends Controller
 
         return $resultados;
     }
+
     public function getMateria()
     {
         $materia = Materia::select(
-            "base_materia.nombre_materia as nombre",
-            "grados.grado",
-            "grupos.grupo",
+            'base_materia.nombre_materia as nombre',
+            'grados.grado',
+            'grupos.grupo',
         )
-            ->join("base_materia", "materias.materia_id", "base_materia.id")
-            ->join("grados", "materias.grado_id", "grados.id")
-            ->join("grupos", "materias.grupo_id", "grupos.id")
-            ->where("materias.id", $this->materia_id)
+            ->join('base_materia', 'materias.materia_id', 'base_materia.id')
+            ->join('grados', 'materias.grado_id', 'grados.id')
+            ->join('grupos', 'materias.grupo_id', 'grupos.id')
+            ->where('materias.id', $this->materia_id)
             ->first();
 
+        if (! $materia) {
+            abort(404, 'Materia no encontrada');
+        }
+
         $this->materia =
-            $materia->nombre . " " . $materia->grado . " " . $materia->grupo;
+            $materia->nombre.' '.$materia->grado.' '.$materia->grupo;
     }
+
     public function getActividades()
     {
         $actividades = Actividad::select(
-            "actividades.*",
-            "materias.grado_id",
-            "materias.grupo_id",
+            'actividades.*',
+            'materias.grado_id',
+            'materias.grupo_id',
         )
-            ->join("materias", "actividades.materia_id", "materias.id")
-            ->where("actividades.materia_id", $this->materia_id)
-            ->where("actividades.competencia_id", $this->competencia_id)
+            ->join('materias', 'actividades.materia_id', 'materias.id')
+            ->where('actividades.materia_id', $this->materia_id)
+            ->where('actividades.competencia_id', $this->competencia_id)
             ->get();
+
+        if ($actividades->isEmpty()) {
+            $this->grado = null;
+            $this->grupo = null;
+            $this->actividades = [
+                'actividades_nombre' => [],
+                'actividades_id' => [],
+            ];
+
+            return;
+        }
 
         $this->grado = $actividades->first()->grado_id;
         $this->grupo = $actividades->first()->grupo_id;
         $this->actividades = [
-            "actividades_nombre" => $actividades
-                ->unique("id")
-                ->pluck("nombre")
+            'actividades_nombre' => $actividades
+                ->unique('id')
+                ->pluck('nombre')
                 ->toArray(),
-            "actividades_id" => $actividades
-                ->unique("id")
-                ->pluck("id")
+            'actividades_id' => $actividades
+                ->unique('id')
+                ->pluck('id')
                 ->toArray(),
         ];
     }
@@ -142,31 +164,30 @@ class notasActividadesController extends Controller
         if (! $user) {
             return response()->json(
                 [
-                    "success" => false,
-                    "message" => "No autenticado",
-                    "error_type" => "auth",
+                    'success' => false,
+                    'message' => 'No autenticado',
+                    'error_type' => 'auth',
                 ],
                 401,
             );
         }
 
         $validator = Validator::make($request->all(), [
-            "notas" => "required|array|max:" . self::MAX_BATCH_SIZE,
-            "notas.*.estudiante_id" => "required|integer",
-            "notas.*.actividad_id" => "required|integer",
-            "notas.*.valor" => "required|numeric|between:0,10",
-            "notas.*.observacion" => "nullable|string",
+            'notas' => 'required|array|max:'.self::MAX_BATCH_SIZE,
+            'notas.*.estudiante_id' => 'required|integer',
+            'notas.*.actividad_id' => 'required|integer',
+            'notas.*.valor' => 'required|numeric|between:0,10',
+            'notas.*.observacion' => 'nullable|string',
         ]);
 
         if ($validator->fails()) {
             return response()->json(
                 [
-                    "success" => false,
-                    "message" =>
-                        "Error de validación en los datos proporcionados",
-                    "error_type" => "validation",
-                    "errors" => $validator->errors(),
-                    "data" => $request->all(),
+                    'success' => false,
+                    'message' => 'Error de validación en los datos proporcionados',
+                    'error_type' => 'validation',
+                    'errors' => $validator->errors(),
+                    'data' => $request->all(),
                 ],
                 422,
             );
@@ -176,17 +197,17 @@ class notasActividadesController extends Controller
 
         $authError = NotaFinalService::authorizeNotasPayload(
             $user,
-            array_column($notasRows, "actividad_id"),
+            array_column($notasRows, 'actividad_id'),
             $notasRows,
         );
         if ($authError !== null) {
             return response()->json(
                 [
-                    "success" => false,
-                    "message" => $authError["message"],
-                    "error_type" => $authError["error_type"],
+                    'success' => false,
+                    'message' => $authError['message'],
+                    'error_type' => $authError['error_type'],
                 ],
-                $authError["status"],
+                $authError['status'],
             );
         }
 
@@ -194,21 +215,21 @@ class notasActividadesController extends Controller
             NotaFinalService::persistNotasBatch($notasRows);
 
             return response()->json([
-                "success" => true,
-                "message" => "Notas guardadas exitosamente",
-                "count" => count($request->notas),
+                'success' => true,
+                'message' => 'Notas guardadas exitosamente',
+                'count' => count($request->notas),
             ]);
         } catch (\Throwable $e) {
             report($e);
 
             $response = [
-                "success" => false,
-                "message" => "Error al guardar las notas",
-                "error_type" => "server",
+                'success' => false,
+                'message' => 'Error al guardar las notas',
+                'error_type' => 'server',
             ];
-            if (config("app.debug")) {
-                $response["errors"] = $e->getMessage();
-                $response["data"] = $request->all();
+            if (config('app.debug')) {
+                $response['errors'] = $e->getMessage();
+                $response['data'] = $request->all();
             }
 
             return response()->json($response, 500);
@@ -221,10 +242,11 @@ class notasActividadesController extends Controller
         $this->competencia_id = $competencia_id;
         $this->getMateria();
         $estudiantesNotas = $this->getNotasEstudiantes();
-        return view("notasActividades", [
-            "estudiantesNotas" => $estudiantesNotas,
-            "actividades" => $this->actividades,
-            "materia" => $this->materia,
+
+        return view('notasActividades', [
+            'estudiantesNotas' => $estudiantesNotas,
+            'actividades' => $this->actividades,
+            'materia' => $this->materia,
         ]);
     }
 }

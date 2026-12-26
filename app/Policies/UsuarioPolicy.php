@@ -17,9 +17,23 @@ class UsuarioPolicy
      */
     private const PRIVILEGED_PERMISSIONS = [
         'administracion general',
+        'administrar usuarios',
         'administrar roles',
         'administrar permisos',
         'administrar pagos',
+        'administrar facturacion',
+    ];
+
+    /**
+     * Permisos de usuario final (estudiantes y padres) que un gestor de usuarios no-admin
+     * puede asignar/gestionar aunque no los posea personalmente (ej. rol `finanzas`).
+     *
+     * @var array<int, string>
+     */
+    private const END_USER_PERMISSIONS = [
+        'ver materias',
+        'ver notas',
+        'administrar estudiantes',
     ];
 
     public static function isSuperAdmin(Usuario $user): bool
@@ -77,8 +91,13 @@ class UsuarioPolicy
             : $roleModel->permissions()->pluck('name')->all();
 
         foreach ($rolePermissions as $permissionName) {
-            if (in_array(strtolower($permissionName), self::PRIVILEGED_PERMISSIONS, true)) {
+            $normalizedPermission = strtolower(trim((string) $permissionName));
+            if (in_array($normalizedPermission, self::PRIVILEGED_PERMISSIONS, true)) {
                 return false;
+            }
+
+            if (in_array($normalizedPermission, self::END_USER_PERMISSIONS, true)) {
+                continue;
             }
 
             if (! $user->can($permissionName)) {
@@ -159,8 +178,13 @@ class UsuarioPolicy
 
         $targetPermissions = $target->getAllPermissions()->pluck('name')->all();
         foreach ($targetPermissions as $permissionName) {
-            if (in_array(strtolower($permissionName), self::PRIVILEGED_PERMISSIONS, true)) {
+            $normalizedPermission = strtolower(trim((string) $permissionName));
+            if (in_array($normalizedPermission, self::PRIVILEGED_PERMISSIONS, true)) {
                 return false;
+            }
+
+            if (in_array($normalizedPermission, self::END_USER_PERMISSIONS, true)) {
+                continue;
             }
 
             if (! $actor->can($permissionName)) {

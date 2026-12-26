@@ -137,6 +137,34 @@ class GestionPagosChangeStateTest extends TestCase
         ]);
     }
 
+    public function test_post_with_invalid_tipo_returns_422(): void
+    {
+        $admin = $this->createUsuario(10000005);
+        $admin->givePermissionTo('administrar pagos');
+
+        $response = $this->actingAs($admin)
+            ->withSession(['_token' => 'valid-csrf-token'])
+            ->withHeader('X-CSRF-TOKEN', 'valid-csrf-token')
+            ->postJson("/gestion-pagos/change-state/{$this->estudiante->id}/otro");
+
+        $response->assertStatus(422)
+            ->assertJson(['success' => false]);
+    }
+
+    public function test_post_for_missing_student_record_returns_404(): void
+    {
+        $admin = $this->createUsuario(10000006);
+        $admin->givePermissionTo('administrar pagos');
+
+        $response = $this->actingAs($admin)
+            ->withSession(['_token' => 'valid-csrf-token'])
+            ->withHeader('X-CSRF-TOKEN', 'valid-csrf-token')
+            ->postJson('/gestion-pagos/change-state/999999/pension');
+
+        $response->assertStatus(404)
+            ->assertJson(['success' => false]);
+    }
+
     private function createUsuario(int $nuip): Usuario
     {
         return Usuario::create([
