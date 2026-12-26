@@ -3,14 +3,20 @@
 // Ubicado intencionalmente en tests/Unit/ (convencion del repo)
 // para evitar el RefreshDatabase global que tests/Pest.php aplica a tests/Feature/.
 
+use App\Http\Controllers\UsuariosController;
 use App\Http\Middleware\SetDatabaseConnection;
 use App\Livewire\Forms\UsuarioForm;
 use App\Models\Usuario;
 use App\Policies\UsuarioPolicy;
+use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Queue;
+use Illuminate\Support\Facades\Storage;
 use Livewire\Exceptions\MethodNotFoundException;
 use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Livewire;
@@ -43,7 +49,14 @@ function seedUsuarioPolicyFixtures(): array
     $permAdminUsuarios = Permission::create(['name' => 'administrar usuarios', 'guard_name' => 'web']);
     $permVerUsuarios = Permission::create(['name' => 'ver usuarios', 'guard_name' => 'web']);
     $permAdminMaterias = Permission::create(['name' => 'administrar materias', 'guard_name' => 'web']);
+    $permAdminRoles = Permission::create(['name' => 'administrar roles', 'guard_name' => 'web']);
+    $permAdminGeneral = Permission::create(['name' => 'administracion general', 'guard_name' => 'web']);
 
+    $profesorRole = Role::create(['name' => 'profesor', 'guard_name' => 'web']);
+    $profesorRole->givePermissionTo($permAdminMaterias);
+
+    Role::create(['name' => 'estudiante', 'guard_name' => 'web']);
+    Role::create(['name' => 'padre', 'guard_name' => 'web']);
     Role::create(['name' => 'Super-Admin', 'guard_name' => 'web']);
     Role::create(['name' => 'administrador', 'guard_name' => 'web']);
     Role::create(['name' => 'Administrador', 'guard_name' => 'web']);
@@ -54,11 +67,8 @@ function seedUsuarioPolicyFixtures(): array
     $soloVerRole = Role::create(['name' => 'solo-ver-usuarios', 'guard_name' => 'web']);
     $soloVerRole->givePermissionTo($permVerUsuarios);
 
-    $profesorRole = Role::create(['name' => 'profesor', 'guard_name' => 'web']);
-    $profesorRole->givePermissionTo($permAdminMaterias);
-
-    Role::create(['name' => 'estudiante', 'guard_name' => 'web']);
-    Role::create(['name' => 'padre', 'guard_name' => 'web']);
+    $rolPrivilegiado = Role::create(['name' => 'secretaria-roles', 'guard_name' => 'web']);
+    $rolPrivilegiado->givePermissionTo([$permAdminRoles, $permAdminGeneral]);
 
     $gradoId = DB::table('grados')->insertGetId(['grado' => 'Primero']);
     $grupoId = DB::table('grupos')->insertGetId(['grupo' => 'A']);
@@ -150,6 +160,10 @@ test('UsuarioPolicy se descubre automaticamente y aplica jerarquia de roles y pr
 
     expect(Gate::getPolicyFor(Usuario::class))->toBeInstanceOf(UsuarioPolicy::class);
 
+    // Super-Admin: Gate::allows('delete', $superAdmin) retorna false directamente desde Gate::before
+    expect(Gate::forUser($fx['superAdmin'])->allows('delete', $fx['superAdmin']))->toBeFalse()
+        ->and(Gate::forUser($fx['superAdmin'])->allows('delete', $fx['admin']))->toBeTrue();
+
     // administrador puede gestionar usuarios comunes, NO a Super-Admin ni eliminarse a si mismo
     expect(Gate::forUser($fx['admin'])->allows('viewAny', Usuario::class))->toBeTrue()
         ->and(Gate::forUser($fx['admin'])->allows('create', Usuario::class))->toBeTrue()
@@ -163,17 +177,31 @@ test('UsuarioPolicy se descubre automaticamente y aplica jerarquia de roles y pr
         ->and(UsuarioPolicy::canAssignRole($fx['admin'], 'administrador'))->toBeTrue()
         ->and(UsuarioPolicy::canAssignRole($fx['admin'], 'estudiante'))->toBeTrue();
 
-    // Gestor con permiso administrar usuarios gestiona no-admins, NO a administrador ni Super-Admin
+    // Gestor no-admin solo gestiona/asigna roles sin permisos privilegiados ni permisos que el actor no posea
+    $usuarioPrivilegiado = Usuario::create([
+        'nombre' => 'Elena',
+        'apellido' => 'SecretariaRoles',
+        'nuip' => 97000088,
+        'correo' => 'usr_secroles@example.test',
+        'password_hash' => Hash::make('secret123'),
+    ]);
+    $usuarioPrivilegiado->assignRole('secretaria-roles');
+
     expect(Gate::forUser($fx['gestor'])->allows('create', Usuario::class))->toBeTrue()
         ->and(Gate::forUser($fx['gestor'])->allows('update', $fx['estudiante1']))->toBeTrue()
         ->and(Gate::forUser($fx['gestor'])->allows('delete', $fx['estudiante1']))->toBeTrue()
         ->and(Gate::forUser($fx['gestor'])->allows('update', $fx['admin']))->toBeFalse()
         ->and(Gate::forUser($fx['gestor'])->allows('delete', $fx['admin']))->toBeFalse()
         ->and(Gate::forUser($fx['gestor'])->allows('update', $fx['superAdmin']))->toBeFalse()
+        ->and(Gate::forUser($fx['gestor'])->allows('update', $usuarioPrivilegiado))->toBeFalse()
+        ->and(Gate::forUser($fx['gestor'])->allows('delete', $usuarioPrivilegiado))->toBeFalse()
         ->and(Gate::forUser($fx['gestor'])->allows('delete', $fx['gestor']))->toBeFalse()
         ->and(UsuarioPolicy::canAssignRole($fx['gestor'], 'Super-Admin'))->toBeFalse()
         ->and(UsuarioPolicy::canAssignRole($fx['gestor'], 'administrador'))->toBeFalse()
-        ->and(UsuarioPolicy::canAssignRole($fx['gestor'], 'profesor'))->toBeTrue();
+        ->and(UsuarioPolicy::canAssignRole($fx['gestor'], 'secretaria-roles'))->toBeFalse()
+        ->and(UsuarioPolicy::canAssignRole($fx['gestor'], 'profesor'))->toBeFalse()
+        ->and(UsuarioPolicy::canAssignRole($fx['gestor'], 'solo-ver-usuarios'))->toBeTrue()
+        ->and(UsuarioPolicy::canAssignRole($fx['gestor'], 'estudiante'))->toBeTrue();
 
     // Solo ver usuarios puede listar/ver pero NO crear, editar ni eliminar
     expect(Gate::forUser($fx['soloVer'])->allows('viewAny', Usuario::class))->toBeTrue()
@@ -423,9 +451,36 @@ test('rutas de listado, DataTables, creacion, edicion e importacion de usuarios 
         ->and($adminRows[$fx['superAdmin']->id]['action'])->toBe('')
         ->and($adminRows[$fx['admin']->id]['checkbox'])->toBe('')
         ->and($adminRows[$fx['estudiante1']->id]['checkbox'])->toContain('select-checkbox')
-        ->and($adminRows[$fx['estudiante1']->id]['action'])->toContain('/edit-user/'.$fx['estudiante1']->id);
+        ->and($adminRows[$fx['estudiante1']->id]['action'])->toContain('/edit-user/'.$fx['estudiante1']->id)
+        ->and(array_key_exists('roles', $adminRows[$fx['estudiante1']->id]))->toBeFalse()
+        ->and(array_key_exists('permissions', $adminRows[$fx['estudiante1']->id]))->toBeFalse();
 
-    // create-user, edit-user e importForm
+    // Profesor con ver usuarios queda acotado a estudiantes en user.data; rol dual administrador+profesor ve a todos
+    $profesorConVer = Usuario::create([
+        'nombre' => 'Mario',
+        'apellido' => 'ProfVer',
+        'nuip' => 97000055,
+        'correo' => 'usr_profver@example.test',
+        'password_hash' => Hash::make('secret123'),
+    ]);
+    $profesorConVer->assignRole('profesor');
+    $profesorConVer->givePermissionTo('ver usuarios');
+
+    $profRows = $this->actingAs($profesorConVer)->getJson(route('user.data'))->assertOk()->json('data');
+    expect(collect($profRows)->pluck('role')->unique()->all())->toBe(['estudiante']);
+
+    $dualAdminProf = Usuario::create([
+        'nombre' => 'Dual',
+        'apellido' => 'AdminProf',
+        'nuip' => 97000056,
+        'correo' => 'usr_dual@example.test',
+        'password_hash' => Hash::make('secret123'),
+    ]);
+    $dualAdminProf->assignRole(['administrador', 'profesor']);
+    $dualRows = $this->actingAs($dualAdminProf)->getJson(route('user.data'))->assertOk()->json('data');
+    expect(collect($dualRows)->pluck('id')->all())->toContain($fx['superAdmin']->id, $fx['admin']->id, $fx['estudiante1']->id);
+
+    // create-user, edit-user, retirarUsuario e importaciones/plantilla
     $this->actingAs($fx['admin'])->get(route('create-user'))->assertOk();
     $this->actingAs($fx['gestor'])->get(route('create-user'))->assertOk();
     $this->actingAs($fx['soloVer'])->get(route('create-user'))->assertForbidden();
@@ -437,8 +492,52 @@ test('rutas de listado, DataTables, creacion, edicion e importacion de usuarios 
     $this->actingAs($fx['superAdmin'])->get('/edit-user/'.$fx['admin']->id)->assertOk();
     $this->actingAs($fx['superAdmin'])->get('/edit-user/999999')->assertNotFound();
 
+    // retirarUsuario: bloquea auto-retiro y jerarquia, permite retirar estudiante
+    $usuariosController = app(UsuariosController::class);
+    $this->actingAs($fx['admin']);
+    expect(fn () => $usuariosController->retirarUsuario(Request::create('/retirar', 'POST', [
+        'usuario_id' => $fx['admin']->id,
+        'motivo_retiro' => 'Auto',
+    ])))->toThrow(AuthorizationException::class);
+
+    expect(fn () => $usuariosController->retirarUsuario(Request::create('/retirar', 'POST', [
+        'usuario_id' => $fx['superAdmin']->id,
+        'motivo_retiro' => 'Jerarquia',
+    ])))->toThrow(AuthorizationException::class);
+
+    $this->actingAs($fx['soloVer']);
+    expect(fn () => $usuariosController->retirarUsuario(Request::create('/retirar', 'POST', [
+        'usuario_id' => $fx['estudiante2']->id,
+        'motivo_retiro' => 'Sin permiso',
+    ])))->toThrow(AuthorizationException::class);
+
+    $this->actingAs($fx['admin']);
+    $retiroResp = $usuariosController->retirarUsuario(Request::create('/retirar', 'POST', [
+        'usuario_id' => $fx['estudiante2']->id,
+        'motivo_retiro' => 'Traslado voluntario',
+    ]));
+    expect($retiroResp->getStatusCode())->toBe(302)
+        ->and(DB::table('usuario_retirado')->where('usuario_id', $fx['estudiante2']->id)->exists())->toBeTrue();
+
+    // Importaciones y plantilla verifican UsuarioPolicy::create
+    Storage::fake('local');
+    Queue::fake();
+
     $this->actingAs($fx['admin'])->get(route('users.import.form'))->assertOk();
     $this->actingAs($fx['soloVer'])->get(route('users.import.form'))->assertForbidden();
+
+    foreach (['users.import', 'users.import.teachers', 'users.import.grades', 'users.import.change-password'] as $importRoute) {
+        $this->actingAs($fx['soloVer'])->post(route($importRoute), [
+            'file' => UploadedFile::fake()->create('data.csv', 2, 'text/csv'),
+        ])->assertForbidden();
+
+        $this->actingAs($fx['admin'])->post(route($importRoute), [
+            'file' => UploadedFile::fake()->create('data.csv', 2, 'text/csv'),
+        ])->assertRedirect(route('usuarios'));
+    }
+
+    $this->actingAs($fx['soloVer'])->get(route('users.template'))->assertForbidden();
+    $this->actingAs($fx['profesor'])->get(route('users.template'))->assertForbidden();
 });
 
 test('UsuarioForm bloquea propiedades Locked, metodos internos, escalada de roles y no expone password_hash', function () {
@@ -467,7 +566,7 @@ test('UsuarioForm bloquea propiedades Locked, metodos internos, escalada de role
     $editForm = Livewire::test(UsuarioForm::class, ['usuarioId' => $fx['estudiante1']->id]);
     expect($editForm->get('password'))->toBe('');
 
-    // Escalada de privilegios bloqueada: gestor no puede crear/promover a administrador ni Super-Admin
+    // Escalada de privilegios bloqueada: gestor no puede asignar administrador, Super-Admin ni rol personalizado privilegiado
     Livewire::test(UsuarioForm::class)
         ->set('name', 'Escalada')
         ->set('last_name', 'Intento')
@@ -477,17 +576,48 @@ test('UsuarioForm bloquea propiedades Locked, metodos internos, escalada de role
         ->set('roleSelected', 'administrador')
         ->call('submit')
         ->assertForbidden();
-    expect(Usuario::where('nuip', '97009991')->exists())->toBeFalse();
 
-    Livewire::test(UsuarioForm::class, ['usuarioId' => $fx['estudiante1']->id])
-        ->set('roleSelected', 'Super-Admin')
-        ->set('selectedEstado', 'true')
+    Livewire::test(UsuarioForm::class)
+        ->set('name', 'EscaladaCustom')
+        ->set('last_name', 'Intento')
+        ->set('nuip', '97009990')
+        ->set('email', 'escalada_custom@example.test')
+        ->set('password', 'password123')
+        ->set('roleSelected', 'secretaria-roles')
         ->call('submit')
         ->assertForbidden();
-    expect($fx['estudiante1']->fresh()->hasRole('Super-Admin'))->toBeFalse();
+    expect(Usuario::where('nuip', '97009991')->exists())->toBeFalse()
+        ->and(Usuario::where('nuip', '97009990')->exists())->toBeFalse();
+
+    // En modo edicion, manipular roleSelected no modifica roles existentes (preserva roles multiples)
+    $dualTarget = Usuario::create([
+        'nombre' => 'Multi',
+        'apellido' => 'Rol',
+        'nuip' => '97009988',
+        'correo' => 'multirol@example.test',
+        'password_hash' => Hash::make('password123'),
+    ]);
+    $dualTarget->assignRole(['administrador', 'profesor']);
+
+    $this->actingAs($fx['superAdmin']);
+    Livewire::test(UsuarioForm::class, ['usuarioId' => $dualTarget->id])
+        ->set('name', 'Multi Editado')
+        ->set('roleSelected', 'estudiante')
+        ->set('selectedEstado', 'true')
+        ->call('submit')
+        ->assertHasNoErrors();
+    expect($dualTarget->fresh()->getRoleNames()->all())
+        ->toEqualCanonicalizing(['administrador', 'profesor']);
+
+    // Auto-retiro bloqueado en UsuarioForm
+    $this->actingAs($fx['admin']);
+    Livewire::test(UsuarioForm::class, ['usuarioId' => $fx['admin']->id])
+        ->set('selectedEstado', 'false')
+        ->call('submit')
+        ->assertForbidden();
+    expect(DB::table('usuario_retirado')->where('usuario_id', $fx['admin']->id)->exists())->toBeFalse();
 
     // Administrador no puede asignar Super-Admin
-    $this->actingAs($fx['admin']);
     Livewire::test(UsuarioForm::class)
         ->set('name', 'EscaladaAdmin')
         ->set('last_name', 'Intento')
@@ -499,21 +629,24 @@ test('UsuarioForm bloquea propiedades Locked, metodos internos, escalada de role
         ->assertForbidden();
     expect(Usuario::where('nuip', '97009992')->exists())->toBeFalse();
 
-    // Gestor crea usuario con rol permitido y actualiza sin cambiar contrasena
+    // Gestor crea usuario con rol permitido y actualiza sin cambiar contrasena (incluso tras resetForm)
     $this->actingAs($fx['gestor']);
     Livewire::test(UsuarioForm::class)
         ->set('name', 'Nuevo')
-        ->set('last_name', 'Docente')
+        ->set('last_name', 'SoloVer')
         ->set('nuip', '97009993')
-        ->set('email', 'nuevo_doc@example.test')
+        ->set('email', 'nuevo_ver@example.test')
         ->set('password', 'password123')
-        ->set('roleSelected', 'profesor')
+        ->set('roleSelected', 'solo-ver-usuarios')
         ->call('submit')
         ->assertHasNoErrors();
     expect(Usuario::where('nuip', '97009993')->exists())->toBeTrue();
 
     $originalHash = $fx['estudiante1']->password_hash;
     Livewire::test(UsuarioForm::class, ['usuarioId' => $fx['estudiante1']->id])
+        ->set('name', 'Temporal')
+        ->call('resetForm')
+        ->assertSet('name', 'Mateo')
         ->set('name', 'Mateo Editado')
         ->set('selectedEstado', 'true')
         ->call('submit')

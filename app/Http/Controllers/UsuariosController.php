@@ -23,8 +23,6 @@ class UsuariosController extends Controller
 {
     protected $usersExport = UsersExport::class;
 
-    private $user;
-
     public $grados;
 
     public $grupos;
@@ -42,7 +40,7 @@ class UsuariosController extends Controller
     {
         Gate::authorize('viewAny', Usuario::class);
 
-        $user = Auth::user() ?? $this->user;
+        $user = Auth::user();
         $isAdmin = $user instanceof Usuario && MateriaPolicy::isAdminUser($user);
         $isProfesor = (bool) ($user instanceof Usuario && ! $isAdmin && $user->hasRole('profesor'));
 
@@ -57,15 +55,13 @@ class UsuariosController extends Controller
             return $this->exportUsers($usuarios);
         }
 
-        $usuarios->with('roles');
+        $usuarios->with(['roles.permissions', 'permissions']);
 
-        $actorId = $user?->id;
         $deleteAllowedCache = [];
-        $canDeleteUsuario = static function (Usuario $usuario) use (&$deleteAllowedCache, $actorId): bool {
+        $canDeleteUsuario = static function (Usuario $usuario) use (&$deleteAllowedCache): bool {
             $id = (int) $usuario->id;
             if (! array_key_exists($id, $deleteAllowedCache)) {
-                $deleteAllowedCache[$id] = ($actorId === null || $id !== (int) $actorId)
-                    && Gate::allows('delete', $usuario);
+                $deleteAllowedCache[$id] = Gate::allows('delete', $usuario);
             }
 
             return $deleteAllowedCache[$id];
@@ -99,6 +95,8 @@ class UsuariosController extends Controller
 
                 return $buttons;
             })
+            ->removeColumn('roles')
+            ->removeColumn('permissions')
             ->rawColumns(['action', 'checkbox'])
             ->toJson();
     }
@@ -246,7 +244,12 @@ class UsuariosController extends Controller
             'motivo_retiro' => 'required|string|max:500',
         ]);
 
-        $usuario = Usuario::with('roles')->findOrFail((int) $validated['usuario_id']);
+        $usuario = Usuario::withoutGlobalScope('usuarioRetirado')->with('roles')->findOrFail((int) $validated['usuario_id']);
+
+        if (Auth::id() !== null && (int) $usuario->id === (int) Auth::id()) {
+            throw new AuthorizationException('No puedes retirar tu propio usuario.');
+        }
+
         Gate::authorize('update', $usuario);
 
         UsuarioRetirado::updateOrCreate(
@@ -336,10 +339,6 @@ class UsuariosController extends Controller
 
     private function authorizeDeleteTarget(Usuario $usuario): void
     {
-        if (Auth::id() !== null && (int) $usuario->id === (int) Auth::id()) {
-            throw new AuthorizationException('No puedes eliminar tu propio usuario.');
-        }
-
         Gate::authorize('delete', $usuario);
     }
 }
