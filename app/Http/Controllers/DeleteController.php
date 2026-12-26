@@ -12,6 +12,8 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
+use Spatie\Permission\Models\Permission;
+use Spatie\Permission\Models\Role;
 
 class DeleteController extends Controller
 {
@@ -41,13 +43,13 @@ class DeleteController extends Controller
 
         $request->validate([
             'functionName' => 'required|string|regex:/^[A-Za-z0-9]+$/',
-            'id' => in_array($controllerName, ['Materias', 'Actividades', 'Competencias', 'Usuarios'], true)
+            'id' => in_array($controllerName, ['Materias', 'Actividades', 'Competencias', 'Usuarios', 'RolesyPermisos'], true)
                 ? 'required|integer|min:1'
                 : 'required',
         ]);
 
         $functionName = $request->functionName;
-        $id = in_array($controllerName, ['Materias', 'Actividades', 'Competencias', 'Usuarios'], true)
+        $id = in_array($controllerName, ['Materias', 'Actividades', 'Competencias', 'Usuarios', 'RolesyPermisos'], true)
             ? (int) $request->id
             : $request->id;
         $isService = $request->isService;
@@ -72,6 +74,14 @@ class DeleteController extends Controller
         }
 
         try {
+            if ($controllerName === 'RolesyPermisos') {
+                if ($functionName === 'deleteRole') {
+                    Gate::authorize('deleteAny', Role::class);
+                } elseif ($functionName === 'deletePermission') {
+                    Gate::authorize('deleteAny', Permission::class);
+                }
+            }
+
             if (! class_exists($controllerClass)) {
                 return response()->json(['error' => 'Controlador no encontrado'], 404);
             }
@@ -211,6 +221,14 @@ class DeleteController extends Controller
 
         if ($controllerName === 'Usuarios') {
             Gate::authorize('deleteAny', Usuario::class);
+
+            return;
+        }
+
+        if ($controllerName === 'RolesyPermisos') {
+            if (! Gate::allows('deleteAny', Role::class) && ! Gate::allows('deleteAny', Permission::class)) {
+                throw new AuthorizationException('No autorizado para eliminar este recurso');
+            }
 
             return;
         }

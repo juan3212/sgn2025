@@ -5,7 +5,9 @@
                 <a href="{{ route('gestion-roles') }}" class="px-3 py-2 text-gray-800 border-b border-gray-300 hover:text-gray-600 hover:border-b hover:border-gray-300">Roles</a>
                 <a href="{{ route('gestion-permisos') }}" class="px-3 py-2 text-gray-500 hover:text-gray-800 hover:border-b hover:border-gray-300">Permisos</a>
             </nav>
+            @can('create', \Spatie\Permission\Models\Role::class)
             <x-botones-header :createRoute="route('create-role')"></x-botones-header>
+            @endcan
         </div>
     </x-slot>
 
@@ -30,7 +32,7 @@
     </div>
     <script type="module">
 
-        import {deleteResource} from "../js/delete-resource.js";
+        import {deleteResource} from "/js/delete-resource.js";
 
 
         
@@ -39,7 +41,7 @@
                 processing: true,
                 serverSide: true,
                 ajax: {
-                    url: '/gestion-roles/data',
+                    url: "{{ route('gestion-roles.data') }}",
                     type: 'GET'
                 },
                 columns: [
@@ -51,18 +53,20 @@
             });
         });
 
+        @can('deleteAny', \Spatie\Permission\Models\Role::class)
+        const roleDestroyUrlTemplate = "{{ route('gestion-roles.destroy', ['role' => '__ID__']) }}";
+
         $('#rolesTable').on('click', '.delete', function() {
             var id = $(this).data('id');
             deleteResource({
-                controllerName: 'RolesyPermisos',
-                functionName: 'deleteRole',
-                resourceId: id,
+                url: roleDestroyUrlTemplate.replace('__ID__', id),
+                method: 'DELETE',
                 confirmMessage: '¿Estás seguro de que quieres eliminar este rol?',
                 successMessage: 'Rol eliminado exitosamente',
                 reloadTable: true,
                 tableId: 'rolesTable',
-                isService: true
             });
         });
+        @endcan
     </script>
 </x-app-layout>

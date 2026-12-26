@@ -7,11 +7,13 @@
                     <a href="{{ route('gestion-permisos') }}" class="px-3 py-2 text-gray-800 border-b border-gray-300 hover:text-gray-600 hover:border-b hover:border-gray-300">Permisos</a>
                 </nav>
             </div>
+            @can('create', \Spatie\Permission\Models\Permission::class)
             <button 
             id="open-modal"
             class="bg-blue-500 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded">
                 Agregar
             </button>
+            @endcan
         </div>
     </x-slot>
 
@@ -34,7 +36,7 @@
     </div>
     <script type="module">
 
-        import {deleteResource} from "../js/delete-resource.js";
+        import {deleteResource} from "/js/delete-resource.js";
 
 
         
@@ -43,7 +45,7 @@
                 processing: true,
                 serverSide: true,
                 ajax: {
-                    url: '/gestion-permisos/data',
+                    url: "{{ route('gestion-permisos.data') }}",
                     type: 'GET'
                 },
                 columns: [
@@ -68,17 +70,19 @@
           
         });
 
+        @can('deleteAny', \Spatie\Permission\Models\Permission::class)
+        const permissionDestroyUrlTemplate = "{{ route('gestion-permisos.destroy', ['permission' => '__ID__']) }}";
+
         $('#permissionsTable').on('click', '.delete', function() {
             var id = $(this).data('id');
             deleteResource({
-                controllerName: 'RolesyPermisos',
-                functionName: 'deletePermission',
-                resourceId: id,
+                url: permissionDestroyUrlTemplate.replace('__ID__', id),
+                method: 'DELETE',
                 reloadTable: true,
                 tableId: 'permissionsTable',
-                isService: true
             });
         });
+        @endcan
     </script>
 
     @livewire('forms.administrador.permisos-form')

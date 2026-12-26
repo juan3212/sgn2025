@@ -385,6 +385,14 @@ Route::get("gestion-roles/data", [
     ->middleware(["auth"])
     ->name("gestion-roles.data");
 
+Route::delete("gestion-roles/{role}", [
+    App\Http\Controllers\administrador\RolesyPermisosController::class,
+    "destroyRole",
+])
+    ->whereNumber("role")
+    ->middleware(["auth"])
+    ->name("gestion-roles.destroy");
+
 Route::get("gestion-permisos/data", [
     App\Http\Controllers\administrador\RolesyPermisosController::class,
     "permissionTable",
@@ -392,24 +400,28 @@ Route::get("gestion-permisos/data", [
     ->middleware(["auth"])
     ->name("gestion-permisos.data");
 
+Route::delete("gestion-permisos/{permission}", [
+    App\Http\Controllers\administrador\RolesyPermisosController::class,
+    "destroyPermission",
+])
+    ->whereNumber("permission")
+    ->middleware(["auth"])
+    ->name("gestion-permisos.destroy");
+
 Route::view("gestion-roles", "pages.administrador.gestion-roles")
-    ->middleware(["auth", "permission:administrar roles"])
+    ->middleware(["auth", "can:viewAny," . Spatie\Permission\Models\Role::class])
     ->name("gestion-roles");
 
 Route::view("gestion-permisos", "pages.administrador.gestion-permisos")
-    ->middleware(["auth", "permission:administrar roles"])
+    ->middleware(["auth", "can:viewAny," . Spatie\Permission\Models\Permission::class])
     ->name("gestion-permisos");
 
-Route::get("create-role/{role?}", function ($role = null) {
-    return view("form-template", [
-        "formComponent" => "forms.administrador.roles-form",
-        "formTitle" => "Agregar roles",
-        "params" => [
-            "role" => $role,
-        ],
-    ]);
-})
-    ->middleware(["auth", "permission:administrar roles"])
+Route::get("create-role/{role?}", [
+    App\Http\Controllers\administrador\RolesyPermisosController::class,
+    "createRole",
+])
+    ->whereNumber("role")
+    ->middleware(["auth"])
     ->name("create-role");
 
 #rutas Gestion Pagos
