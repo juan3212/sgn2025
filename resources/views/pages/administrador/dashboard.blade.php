@@ -7,6 +7,18 @@
 
     <div class="py-12">
         <div class="max-w-7xl mx-auto sm:px-6 lg:px-8">
+            @if (session('success'))
+                <div class="mb-6 p-4 bg-green-100 border border-green-400 text-green-800 rounded-lg" role="alert">
+                    {{ session('success') }}
+                </div>
+            @endif
+
+            @if (session('error'))
+                <div class="mb-6 p-4 bg-red-100 border border-red-400 text-red-700 rounded-lg" role="alert">
+                    {{ session('error') }}
+                </div>
+            @endif
+
             <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
                 
                 <!-- Periodos -->
@@ -110,12 +122,6 @@
                 @if (session('console_output'))
                     <div class="mt-4 p-4 bg-gray-900 text-green-400 font-mono text-sm rounded h-48 overflow-y-auto">
                         {!! session('console_output') !!}
-                    </div>
-                @endif
-                
-                @if (session('error'))
-                    <div class="mt-4 p-4 bg-red-100 text-red-700 rounded">
-                        {{ session('error') }}
                     </div>
                 @endif
             </div>

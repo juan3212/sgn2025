@@ -31,7 +31,7 @@
         <a href="{{ route('boletin', $estudianteId) }}"  class=" hidden block w-11/12 sm:w-64 p-4 text-center text-xl font-bold bg-blue-500 text-white rounded-lg shadow-lg hover:bg-indigo-700 transition duration-300 ease-in-out">
             Boletin
         </a>
-        <a href="{{ route('matricula', $estudianteId) }}" class="block w-11/12 sm:w-64 p-4 text-center text-xl font-bold bg-green-500 text-white rounded-lg shadow-lg hover:bg-green-700 transition duration-300 ease-in-out">
+        <a href="{{ route('matricula') }}" class="block w-11/12 sm:w-64 p-4 text-center text-xl font-bold bg-green-500 text-white rounded-lg shadow-lg hover:bg-green-700 transition duration-300 ease-in-out">
             Matricula
         </a>
     </div>

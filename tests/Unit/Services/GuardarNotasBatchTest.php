@@ -16,7 +16,7 @@ use Tests\TestCase;
 
 /**
  * Tests de paridad, seguridad, bordes, chunking y conteo de consultas para el guardado masivo
- * de notas (Fase B1) sobre la BD configurada en .env usando DatabaseTransactions (sin RefreshDatabase).
+ * de notas (Fase B1) sobre la BD aislada `sgn_test` (vía phpunit.xml) usando DatabaseTransactions (sin RefreshDatabase).
  */
 class GuardarNotasBatchTest extends TestCase
 {
@@ -32,8 +32,14 @@ class GuardarNotasBatchTest extends TestCase
     private function actingAsUsuario(int $usuarioId, ?string $roleName = null): Usuario
     {
         if ($roleName !== null) {
-            $roleId = DB::table('roles')->where('name', $roleName)->value('id');
-            $this->assertNotNull($roleId, "Rol no encontrado en BD: {$roleName}");
+            // La BD de pruebas (sgn_test) no trae roles sembrados: se crean si faltan (revierte DatabaseTransactions).
+            $roleId = DB::table('roles')->where('name', $roleName)->value('id')
+                ?? DB::table('roles')->insertGetId([
+                    'name' => $roleName,
+                    'guard_name' => 'web',
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
             DB::table('model_has_roles')->insertOrIgnore([
                 'role_id' => $roleId,
                 'model_type' => Usuario::class,

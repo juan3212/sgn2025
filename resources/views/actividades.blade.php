@@ -141,7 +141,7 @@
 
 
         @can('administrar notas')
-        $('#actividades-table').on('click', 'tr', function() {
+        $('#actividades-table').on('click', 'tr', function(event) {
                 // Evitar la redirección si se hizo clic en un checkbox o en un botón dentro de la fila
                 if ($(event.target).is('input:checkbox') || $(event.target).is('button') || $(event.target).closest('button').length) {
                     return;

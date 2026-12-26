@@ -1,51 +1,62 @@
 <?php
 
 namespace App\Services;
-use Illuminate\Support\Facades\Auth;
 
+use App\Models\Usuario;
+use Illuminate\Support\Facades\Auth;
 
 class getUserDataService
 {
     public $user;
+
     public $isAdmin;
+
     public $isTeacher;
+
     public function __construct()
     {
         //
     }
 
-    public function  getUserDataFromAuth()
+    public function getUserDataFromAuth()
     {
         $user = Auth::user();
-        $this->user = $user; 
+        $this->user = $user;
         $this->isAdmin = $user->hasRole('Super-Admin');
         $this->isTeacher = $user->hasRole('profesor');
 
-        $usuario = [
+        return [
             'isAdmin' => $this->isAdmin,
             'isTeacher' => $this->isTeacher,
             'id' => $user->id,
         ];
-        return $usuario;
     }
 
     public function getUserDataFromID($userID)
     {
-        $user = Auth::user()->find($userID);
+        $user = Usuario::find($userID);
+        if (! $user) {
+            return null;
+        }
+
         $this->user = $user;
         $this->isAdmin = $user->hasRole('Super-Admin');
         $this->isTeacher = $user->hasRole('profesor');
         $grados = null;
         $grupos = null;
-        if(!$this->isTeacher){
-            $grados =  $this->user->grados()->get()->first()->grado;
-            $gradoID =  $this->user->grados()->get()->first()->id;
-            $grupos = $this->user->grupos()->get()->first()->grupo;
-            $grupoID = $this->user->grupos()->get()->first()->id;
+        $gradoID = null;
+        $grupoID = null;
+
+        if (! $this->isTeacher) {
+            $grado = $this->user->grados()->first();
+            $grupo = $this->user->grupos()->first();
+            $grados = $grado?->grado;
+            $gradoID = $grado?->id;
+            $grupos = $grupo?->grupo;
+            $grupoID = $grupo?->id;
         }
-        
-        
-        $userData = [
+
+        return [
             'id' => $this->user->id,
             'nombre' => $this->user->nombre,
             'apellido' => $this->user->apellido,
@@ -54,8 +65,7 @@ class getUserDataService
             'grados' => $grados,
             'grupos' => $grupos,
             'gradoID' => $gradoID,
-            'grupoID' => $grupoID
+            'grupoID' => $grupoID,
         ];
-        return $userData;
     }
 }

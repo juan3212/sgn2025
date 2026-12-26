@@ -4,20 +4,30 @@ namespace App\Livewire\Matriculas;
 
 use App\Models\MatriculaCompletadaInfo;
 use App\Models\UsuarioFacturacion;
+use App\Services\MatriculaAuthorizationService;
 use App\Services\MatriculaValidationService;
 use Illuminate\Support\Facades\DB;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class FormularioMatricula extends Component
 {
+    #[Locked]
     public $estudianteId;
+
     public $nombre;
+
     public $apellido;
+
     public $email;
+
     public $secciones = ['estudiante', 'acudiente', 'servicios', 'contratos'];
+
     public $seccionActiva = 'estudiante';
+
     public $basicData;
+
     public $checks = [
         'contrato' => false,
         'carta' => false,
@@ -25,15 +35,21 @@ class FormularioMatricula extends Component
         'autorizacion-factura-electronica' => false,
         'acta' => false,
     ];
+
     public $canContinue = false;
+
     public $acudienteFacturacion = '';
+
     public $padres = [];
+
     public array $estadoValidacionEstudiante = [];
+
     public array $erroresSeccion = [];
 
     public function mount($estudianteId)
     {
         $this->estudianteId = $estudianteId;
+        $this->authorizeEstudiante();
 
         $this->cargarPadres();
 
@@ -65,7 +81,9 @@ class FormularioMatricula extends Component
     #[On('acudientes-actualizados')]
     public function cargarPadres(): void
     {
-        if (!$this->estudianteId) {
+        $this->authorizeEstudiante();
+
+        if (! $this->estudianteId) {
             $this->padres = [];
 
             return;
@@ -81,7 +99,7 @@ class FormularioMatricula extends Component
             ->toArray();
 
         $idsValidos = array_map(fn ($p) => (string) $p['parent_id'], $this->padres);
-        if ($this->acudienteFacturacion !== '' && !in_array((string) $this->acudienteFacturacion, $idsValidos, true)) {
+        if ($this->acudienteFacturacion !== '' && ! in_array((string) $this->acudienteFacturacion, $idsValidos, true)) {
             $this->acudienteFacturacion = '';
         }
     }
@@ -94,17 +112,20 @@ class FormularioMatricula extends Component
 
     public function getContratosListosProperty(): bool
     {
-        return !empty($this->acudienteFacturacion) && !in_array(false, $this->checks, true);
+        return ! empty($this->acudienteFacturacion) && ! in_array(false, $this->checks, true);
     }
 
     public function siguiente()
     {
+        $this->authorizeEstudiante();
+
         $this->erroresSeccion = [];
         $this->canContinue = false;
 
         switch ($this->seccionActiva) {
             case 'estudiante':
                 $this->guardarEstudiante();
+
                 // El avance ocurre únicamente en estudiantePasoValidado() cuando todos los
                 // subcomponentes validan y guardan correctamente y se verifica en BD.
                 return;
@@ -145,6 +166,8 @@ class FormularioMatricula extends Component
 
     public function guardarEstudiante()
     {
+        $this->authorizeEstudiante();
+
         $this->erroresSeccion = [];
         $this->estadoValidacionEstudiante = [
             'info_basica' => null,
@@ -164,13 +187,13 @@ class FormularioMatricula extends Component
         }
 
         $componente = $data['componente'] ?? null;
-        if (!$componente || !array_key_exists($componente, $this->estadoValidacionEstudiante)) {
+        if (! $componente || ! array_key_exists($componente, $this->estadoValidacionEstudiante)) {
             return;
         }
 
         $this->estadoValidacionEstudiante[$componente] = (bool) ($data['valido'] ?? false);
 
-        if (!empty($data['errores']) && is_array($data['errores'])) {
+        if (! empty($data['errores']) && is_array($data['errores'])) {
             $this->erroresSeccion = array_values(array_unique(array_merge($this->erroresSeccion, $data['errores'])));
         }
 
@@ -179,10 +202,10 @@ class FormularioMatricula extends Component
             return;
         }
 
-        $todosValidos = !in_array(false, $this->estadoValidacionEstudiante, true);
+        $todosValidos = ! in_array(false, $this->estadoValidacionEstudiante, true);
         $this->estadoValidacionEstudiante = [];
 
-        if (!$todosValidos) {
+        if (! $todosValidos) {
             $this->dispatch('showAlert', [
                 'message' => 'Para continuar debes completar todos los datos obligatorios y subir los documentos requeridos.',
                 'type' => 'error',
@@ -196,7 +219,7 @@ class FormularioMatricula extends Component
         $validator = app(MatriculaValidationService::class);
         $verificacion = $validator->validarEstudiante($this->estudianteId);
 
-        if (!$verificacion['valido']) {
+        if (! $verificacion['valido']) {
             $this->erroresSeccion = $verificacion['errores'];
             $this->dispatch('showAlert', [
                 'message' => 'Para continuar debes completar todos los datos obligatorios y subir los documentos requeridos.',
@@ -214,10 +237,12 @@ class FormularioMatricula extends Component
 
     public function guardarAcudiente()
     {
+        $this->authorizeEstudiante();
+
         $validator = app(MatriculaValidationService::class);
 
         $verificacionEstudiante = $validator->validarEstudiante($this->estudianteId);
-        if (!$verificacionEstudiante['valido']) {
+        if (! $verificacionEstudiante['valido']) {
             $this->erroresSeccion = $verificacionEstudiante['errores'];
             $this->seccionActiva = 'estudiante';
             $this->dispatch('showAlert', [
@@ -251,7 +276,7 @@ class FormularioMatricula extends Component
         $validator = app(MatriculaValidationService::class);
 
         $verificacionEstudiante = $validator->validarEstudiante($this->estudianteId);
-        if (!$verificacionEstudiante['valido']) {
+        if (! $verificacionEstudiante['valido']) {
             $this->erroresSeccion = $verificacionEstudiante['errores'];
             $this->seccionActiva = 'estudiante';
             $this->dispatch('showAlert', [
@@ -264,7 +289,7 @@ class FormularioMatricula extends Component
         }
 
         $verificacionAcudientes = $validator->validarAcudientes($this->estudianteId);
-        if (!$verificacionAcudientes['valido']) {
+        if (! $verificacionAcudientes['valido']) {
             $this->erroresSeccion = $verificacionAcudientes['errores'];
             $this->seccionActiva = 'acudiente';
             $this->dispatch('showAlert', [
@@ -283,10 +308,12 @@ class FormularioMatricula extends Component
 
     public function updatedAcudienteFacturacion()
     {
+        $this->authorizeEstudiante();
+
         $this->cargarPadres();
         $idsValidos = array_map(fn ($p) => (string) $p['parent_id'], $this->padres);
 
-        if ($this->acudienteFacturacion === '' || !in_array((string) $this->acudienteFacturacion, $idsValidos, true)) {
+        if ($this->acudienteFacturacion === '' || ! in_array((string) $this->acudienteFacturacion, $idsValidos, true)) {
             $this->acudienteFacturacion = '';
 
             return;
@@ -310,10 +337,12 @@ class FormularioMatricula extends Component
 
     public function guardarContratos()
     {
+        $this->authorizeEstudiante();
+
         $validator = app(MatriculaValidationService::class);
 
         $verificacionEstudiante = $validator->validarEstudiante($this->estudianteId);
-        if (!$verificacionEstudiante['valido']) {
+        if (! $verificacionEstudiante['valido']) {
             $this->erroresSeccion = $verificacionEstudiante['errores'];
             $this->dispatch('showAlert', [
                 'message' => 'No se puede finalizar: faltan datos o documentos obligatorios del estudiante.',
@@ -324,7 +353,7 @@ class FormularioMatricula extends Component
         }
 
         $verificacionAcudientes = $validator->validarAcudientes($this->estudianteId);
-        if (!$verificacionAcudientes['valido']) {
+        if (! $verificacionAcudientes['valido']) {
             $this->erroresSeccion = $verificacionAcudientes['errores'];
             $this->dispatch('showAlert', [
                 'message' => 'No se puede finalizar: faltan datos o documentos obligatorios de los acudientes.',
@@ -337,7 +366,7 @@ class FormularioMatricula extends Component
         $this->cargarPadres();
         $idsValidos = array_map(fn ($p) => (string) $p['parent_id'], $this->padres);
 
-        if (empty($this->acudienteFacturacion) || !in_array((string) $this->acudienteFacturacion, $idsValidos, true)) {
+        if (empty($this->acudienteFacturacion) || ! in_array((string) $this->acudienteFacturacion, $idsValidos, true)) {
             $this->erroresSeccion = ['Debe seleccionar un acudiente válido para la facturación electrónica.'];
             $this->dispatch('showAlert', [
                 'message' => 'Debe seleccionar un acudiente válido para la facturación electrónica.',
@@ -347,7 +376,7 @@ class FormularioMatricula extends Component
             return;
         }
 
-        if (!$this->contratosListos) {
+        if (! $this->contratosListos) {
             $this->erroresSeccion = ['Debe aceptar todos los documentos legales antes de finalizar la matrícula.'];
             $this->dispatch('showAlert', [
                 'message' => 'Debe aceptar todos los documentos legales antes de finalizar la matrícula.',
@@ -395,7 +424,7 @@ class FormularioMatricula extends Component
             : null;
 
         $mensaje = $grado
-            ? 'Matrícula completada, el estudiante se inscribió en el grado: ' . $grado->grado
+            ? 'Matrícula completada, el estudiante se inscribió en el grado: '.$grado->grado
             : 'Matrícula completada correctamente.';
 
         $this->erroresSeccion = [];
@@ -405,5 +434,12 @@ class FormularioMatricula extends Component
     public function render()
     {
         return view('livewire.matriculas.formulario-matricula');
+    }
+
+    private function authorizeEstudiante(): void
+    {
+        app(MatriculaAuthorizationService::class)->authorizeEstudiante(
+            $this->estudianteId !== null ? (int) $this->estudianteId : null
+        );
     }
 }

@@ -2,10 +2,10 @@
 
 namespace Database\Seeders;
 
-use Illuminate\Database\Console\Seeds\WithoutModelEvents;
 use Illuminate\Database\Seeder;
-use Spatie\Permission\Models\Role;
 use Spatie\Permission\Models\Permission;
+use Spatie\Permission\Models\Role;
+use Spatie\Permission\PermissionRegistrar;
 
 class RolesSeeder extends Seeder
 {
@@ -14,34 +14,65 @@ class RolesSeeder extends Seeder
      */
     public function run(): void
     {
-        //
-        Permission::create(['name'=> 'ver materias']);
-        Permission::create(['name' => 'ver notas']);
-        Permission::create(['name' => 'administrar usuarios']);
-        Permission::create(['name' => 'administrar roles']);
-        Permission::create(['name' => 'administrar permisos']);
-        Permission::create(['name' => 'administrar grados']);
-        Permission::create(['name' => 'administrar grupos']);
-        Permission::create(['name' => 'administrar actividades']);
-        Permission::create(['name' => 'administrar notas']);
-        Permission::create(['name'=> 'administrar estudiantes']);
-        Permission::create(['name' => 'administrar competencias']);
-        Permission::create(['name' => 'administrar materias']);
-        Permission::create(['name' => 'administrar periodos']);
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
 
-        Role::create(['name' => 'profesor'])
-        ->givePermissionTo([
-            'administrar grados','administrar grupos','administrar actividades','administrar notas', 'administrar competencias', 'administrar materias'
-        ]);
-        Role::create(['name' => 'estudiante'])
-        ->givePermissionTo([
-            'ver materias', 'ver notas'
-        ]);
-        Role::create(['name' => 'padre'])
-        ->givePermissionTo([
-            'administrar estudiantes'
-        ]);
-        Role::create(['name' => 'Super-Admin']);
-        
+        $permissions = [
+            'ver materias',
+            'ver notas',
+            'ver usuarios',
+            'administrar usuarios',
+            'administrar roles',
+            'administrar permisos',
+            'administrar grados',
+            'administrar grupos',
+            'administrar actividades',
+            'administrar notas',
+            'administrar estudiantes',
+            'administrar competencias',
+            'administrar materias',
+            'administrar periodos',
+            'administrar pagos',
+            'administrar facturacion',
+            'administracion general',
+        ];
+
+        foreach ($permissions as $permission) {
+            Permission::firstOrCreate([
+                'name' => $permission,
+                'guard_name' => 'web',
+            ]);
+        }
+
+        Role::firstOrCreate(['name' => 'profesor', 'guard_name' => 'web'])
+            ->syncPermissions([
+                'administrar grados',
+                'administrar grupos',
+                'administrar actividades',
+                'administrar notas',
+                'administrar competencias',
+                'administrar materias',
+            ]);
+
+        Role::firstOrCreate(['name' => 'estudiante', 'guard_name' => 'web'])
+            ->syncPermissions([
+                'ver materias',
+                'ver notas',
+            ]);
+
+        Role::firstOrCreate(['name' => 'padre', 'guard_name' => 'web'])
+            ->syncPermissions([
+                'administrar estudiantes',
+            ]);
+
+        Role::firstOrCreate(['name' => 'finanzas', 'guard_name' => 'web'])
+            ->syncPermissions([
+                'administrar usuarios',
+                'administrar pagos',
+                'administrar facturacion',
+                'administracion general',
+            ]);
+
+        Role::firstOrCreate(['name' => 'administrador', 'guard_name' => 'web']);
+        Role::firstOrCreate(['name' => 'Super-Admin', 'guard_name' => 'web']);
     }
 }

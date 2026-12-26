@@ -659,3 +659,66 @@ test('UsuarioForm bloquea propiedades Locked, metodos internos, escalada de role
     expect($refreshed->nombre)->toBe('Mateo Editado')
         ->and($refreshed->password_hash)->toBe($originalHash);
 });
+
+test('el rol real finanzas gestiona estudiantes y padres con permisos de usuario final pero no roles privilegiados ni profesores', function () {
+    setupUsuarioPolicySqliteSchema();
+    $fx = seedUsuarioPolicyFixtures();
+
+    $permVerMaterias = Permission::firstOrCreate(['name' => 'ver materias', 'guard_name' => 'web']);
+    $permVerNotas = Permission::firstOrCreate(['name' => 'ver notas', 'guard_name' => 'web']);
+    $permAdminEstudiantes = Permission::firstOrCreate(['name' => 'administrar estudiantes', 'guard_name' => 'web']);
+    $permAdminPagos = Permission::firstOrCreate(['name' => 'administrar pagos', 'guard_name' => 'web']);
+    $permAdminFacturacion = Permission::firstOrCreate(['name' => 'administrar facturacion', 'guard_name' => 'web']);
+
+    Role::findByName('estudiante', 'web')->givePermissionTo([$permVerMaterias, $permVerNotas]);
+    Role::findByName('padre', 'web')->givePermissionTo($permAdminEstudiantes);
+
+    $finanzasRole = Role::create(['name' => 'finanzas', 'guard_name' => 'web']);
+    $finanzasRole->givePermissionTo(['administrar usuarios', $permAdminPagos, $permAdminFacturacion, 'administracion general']);
+
+    $finanzas = Usuario::create([
+        'nombre' => 'Sofia',
+        'apellido' => 'Finanzas',
+        'nuip' => 97000110,
+        'correo' => 'finanzas@example.test',
+        'password_hash' => Hash::make('secret123'),
+    ]);
+    $finanzas->assignRole($finanzasRole);
+
+    $otroFinanzas = Usuario::create([
+        'nombre' => 'Mario',
+        'apellido' => 'Finanzas2',
+        'nuip' => 97000111,
+        'correo' => 'finanzas2@example.test',
+        'password_hash' => Hash::make('secret123'),
+    ]);
+    $otroFinanzas->assignRole($finanzasRole);
+
+    $padre = Usuario::create([
+        'nombre' => 'Pedro',
+        'apellido' => 'Padre',
+        'nuip' => 97000112,
+        'correo' => 'padre@example.test',
+        'password_hash' => Hash::make('secret123'),
+    ]);
+    $padre->assignRole('padre');
+
+    // Finanzas puede crear/asignar/editar/eliminar estudiantes y padres
+    expect(UsuarioPolicy::canAssignRole($finanzas, 'estudiante'))->toBeTrue()
+        ->and(UsuarioPolicy::canAssignRole($finanzas, 'padre'))->toBeTrue()
+        ->and(Gate::forUser($finanzas)->allows('update', $fx['estudiante1']))->toBeTrue()
+        ->and(Gate::forUser($finanzas)->allows('delete', $fx['estudiante1']))->toBeTrue()
+        ->and(Gate::forUser($finanzas)->allows('update', $padre))->toBeTrue()
+        ->and(Gate::forUser($finanzas)->allows('delete', $padre))->toBeTrue();
+
+    // Finanzas NO puede asignar ni gestionar profesor, otro finanzas, administrador ni Super-Admin
+    expect(UsuarioPolicy::canAssignRole($finanzas, 'profesor'))->toBeFalse()
+        ->and(UsuarioPolicy::canAssignRole($finanzas, 'finanzas'))->toBeFalse()
+        ->and(UsuarioPolicy::canAssignRole($finanzas, 'administrador'))->toBeFalse()
+        ->and(UsuarioPolicy::canAssignRole($finanzas, 'Super-Admin'))->toBeFalse()
+        ->and(Gate::forUser($finanzas)->allows('update', $fx['profesor']))->toBeFalse()
+        ->and(Gate::forUser($finanzas)->allows('update', $otroFinanzas))->toBeFalse()
+        ->and(Gate::forUser($finanzas)->allows('delete', $otroFinanzas))->toBeFalse()
+        ->and(Gate::forUser($finanzas)->allows('update', $fx['admin']))->toBeFalse()
+        ->and(Gate::forUser($finanzas)->allows('update', $fx['superAdmin']))->toBeFalse();
+});

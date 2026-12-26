@@ -18,7 +18,9 @@ class RolePolicy
     private const NON_ADMIN_RESTRICTED_PERMISSIONS = [
         'administracion general',
         'administrar pagos',
+        'administrar facturacion',
         'administrar permisos',
+        'administrar roles',
         'administrar usuarios',
     ];
 

@@ -3,28 +3,42 @@
 namespace App\Livewire\Matriculas\Components;
 
 use App\Models\UsuarioContacto;
+use App\Services\MatriculaAuthorizationService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
 use Livewire\Component;
 
 class InfoContacto extends Component
 {
+    #[Locked]
     public $estudianteId;
+
+    #[Locked]
     public $usuarioId;
+
+    #[Locked]
     public $contactoId;
+
     public $telefono;
+
     public $email;
+
     public $direccion;
+
+    #[Locked]
     public $tipoUsuario;
+
     public $guardadoFinal = false;
+
     public $contacto = [];
 
     public function mount($tipoUsuario = 'estudiante', $usuarioId = null)
     {
         $this->usuarioId = $usuarioId;
         $tiposUsuario = ['estudiante', 'acudiente'];
-        if (!in_array($tipoUsuario, $tiposUsuario, true)) {
+        if (! in_array($tipoUsuario, $tiposUsuario, true)) {
             $tipoUsuario = 'estudiante';
         }
         $this->tipoUsuario = $tipoUsuario;
@@ -32,12 +46,13 @@ class InfoContacto extends Component
         if ($this->tipoUsuario === 'estudiante') {
             $this->usuarioId = $this->estudianteId;
         }
+        $this->authorizeTarget();
         $this->getContacto($this->usuarioId);
     }
 
-    public function getContacto($usuarioId)
+    protected function getContacto($usuarioId)
     {
-        if (!$usuarioId) {
+        if (! $usuarioId) {
             return;
         }
 
@@ -58,6 +73,8 @@ class InfoContacto extends Component
     #[On('saveData')]
     public function saveContacto()
     {
+        $this->authorizeTarget();
+
         if ($this->tipoUsuario === 'estudiante') {
             try {
                 $this->validate([
@@ -164,8 +181,11 @@ class InfoContacto extends Component
 
     public function deleteContacto($contactoId)
     {
+        $this->authorizeTarget();
+
         DB::table('usuario_contacto')
             ->where('id', $contactoId)
+            ->where('usuario_id', $this->usuarioId)
             ->delete();
 
         $this->getContacto($this->usuarioId);
@@ -199,5 +219,14 @@ class InfoContacto extends Component
     public function render()
     {
         return view('livewire.matriculas.components.info-contacto');
+    }
+
+    private function authorizeTarget(): void
+    {
+        $targetEstudianteId = $this->estudianteId !== null
+            ? (int) $this->estudianteId
+            : ($this->usuarioId !== null ? (int) $this->usuarioId : null);
+
+        app(MatriculaAuthorizationService::class)->authorizeEstudiante($targetEstudianteId);
     }
 }

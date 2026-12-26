@@ -43,11 +43,11 @@ new class extends Component {
                             {{ __('Dashboard') }}
                         </x-nav-link>
                         @endcan
-                        @can('administrar usuarios', 'ver usuarios')
+                        @canany(['administrar usuarios', 'ver usuarios'])
                         <x-nav-link :href="route('usuarios')" :active="request()->routeIs('usuarios')" wire:navigate>
                             {{ __('Usuarios') }}
                         </x-nav-link>
-                        @endcan
+                        @endcanany
                         @can('administrar materias')
                         <x-nav-link :href="route('dashboard')" :active="request()->routeIs('dashboard')" wire:navigate>
                             {{ __('Materias') }}
@@ -88,15 +88,24 @@ new class extends Component {
                     </x-slot>
 
                     <x-slot name="content">
-                        <x-dropdown-link :href="route('change-year', '2027')">
-                            {{__('2027 (Futuro)')}}
-                        </x-dropdown-link>
-                        <x-dropdown-link :href="route('change-year', '2026')">
-                            {{ __('2026 (Actual)') }}
-                        </x-dropdown-link>
-                        <x-dropdown-link :href="route('change-year', '2025')">
-                            {{ __('2025 (Histórico)') }}
-                        </x-dropdown-link>
+                        <form method="POST" action="{{ route('change-year', '2027') }}">
+                            @csrf
+                            <button type="submit" class="block w-full px-4 py-2 text-start text-sm leading-5 text-gray-700 hover:bg-gray-100 focus:outline-none focus:bg-gray-100 transition duration-150 ease-in-out">
+                                {{ __('2027 (Futuro)') }}
+                            </button>
+                        </form>
+                        <form method="POST" action="{{ route('change-year', '2026') }}">
+                            @csrf
+                            <button type="submit" class="block w-full px-4 py-2 text-start text-sm leading-5 text-gray-700 hover:bg-gray-100 focus:outline-none focus:bg-gray-100 transition duration-150 ease-in-out">
+                                {{ __('2026 (Actual)') }}
+                            </button>
+                        </form>
+                        <form method="POST" action="{{ route('change-year', '2025') }}">
+                            @csrf
+                            <button type="submit" class="block w-full px-4 py-2 text-start text-sm leading-5 text-gray-700 hover:bg-gray-100 focus:outline-none focus:bg-gray-100 transition duration-150 ease-in-out">
+                                {{ __('2025 (Histórico)') }}
+                            </button>
+                        </form>
                     </x-slot>
                 </x-dropdown>
             </div>
