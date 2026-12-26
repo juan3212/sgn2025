@@ -2,6 +2,9 @@
 
 namespace App\Livewire\Forms;
 
+use App\Models\Usuario;
+use App\Services\CheckRoleRestrictionService;
+use App\Services\PaymentService;
 use Illuminate\Auth\Events\Lockout;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\RateLimiter;
@@ -9,19 +12,16 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Validate;
 use Livewire\Form;
-use App\Models\Usuario;
-use App\Services\PaymentService;
-use App\Services\CheckRoleRestrictionService;
 
 class LoginForm extends Form
 {
-    #[Validate("required|string")]
-    public string $nuip = "";
+    #[Validate('required|string')]
+    public string $nuip = '';
 
-    #[Validate("required|string")]
-    public string $password = "";
+    #[Validate('required|string')]
+    public string $password = '';
 
-    #[Validate("boolean")]
+    #[Validate('boolean')]
     public bool $remember = false;
 
     /**
@@ -33,27 +33,26 @@ class LoginForm extends Form
     {
         $this->ensureIsNotRateLimited();
 
-        $usuario = Usuario::where("nuip", $this->nuip)
-            ->with("roles")
-            ->with("bloqueos")
+        $usuario = Usuario::where('nuip', $this->nuip)
+            ->with('roles')
+            ->with('bloqueos')
             ->first();
 
         if (
-            !$usuario ||
-            !Auth::attempt($this->only(["nuip", "password"]), $this->remember)
+            ! $usuario ||
+            ! Auth::attempt($this->only(['nuip', 'password']), $this->remember)
         ) {
             RateLimiter::hit($this->throttleKey());
 
             throw ValidationException::withMessages([
-                "form.nuip" => trans("auth.failed"),
+                'form.nuip' => trans('auth.failed'),
             ]);
         }
 
         if ($usuario->bloqueos()->exists()) {
             Auth::logout();
             throw ValidationException::withMessages([
-                "form.nuip" =>
-                    "El usuario está bloqueado, por favor pongase en contacto con el colegio.",
+                'form.nuip' => 'El usuario está bloqueado, por favor pongase en contacto con el colegio.',
             ]);
         }
 
@@ -61,23 +60,21 @@ class LoginForm extends Form
             Auth::logout();
 
             throw ValidationException::withMessages([
-                "form.nuip" =>
-                    "Actualmente estamos cargando las notas del tercer periodo.",
+                'form.nuip' => 'Actualmente estamos cargando las notas del tercer periodo.',
             ]);
         }
 
-        if (!$paymentService->canAccess(Auth::user())) {
+        if (! $paymentService->canAccess(Auth::user())) {
             Auth::logout(); // Cerramos sesión inmediatamente
 
             throw ValidationException::withMessages([
-                "form.nuip" =>
-                    "Debe estar a paz y salvo para poder acceder al sistema.",
+                'form.nuip' => 'Debe estar a paz y salvo para poder acceder al sistema.',
             ]);
         }
 
         RateLimiter::clear($this->throttleKey());
 
-        session()->put("school_year", date("Y"));
+        session()->put('school_year', date('Y'));
     }
 
     /**
@@ -85,7 +82,7 @@ class LoginForm extends Form
      */
     protected function ensureIsNotRateLimited(): void
     {
-        if (!RateLimiter::tooManyAttempts($this->throttleKey(), 5)) {
+        if (! RateLimiter::tooManyAttempts($this->throttleKey(), 5)) {
             return;
         }
 
@@ -94,9 +91,9 @@ class LoginForm extends Form
         $seconds = RateLimiter::availableIn($this->throttleKey());
 
         throw ValidationException::withMessages([
-            "form.nuip" => trans("auth.throttle", [
-                "seconds" => $seconds,
-                "minutes" => ceil($seconds / 60),
+            'form.nuip' => trans('auth.throttle', [
+                'seconds' => $seconds,
+                'minutes' => ceil($seconds / 60),
             ]),
         ]);
     }
@@ -107,7 +104,7 @@ class LoginForm extends Form
     protected function throttleKey(): string
     {
         return Str::transliterate(
-            Str::lower($this->nuip) . "|" . request()->ip(),
+            Str::lower($this->nuip).'|'.request()->ip(),
         );
     }
 }

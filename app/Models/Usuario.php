@@ -2,20 +2,17 @@
 
 namespace App\Models;
 
-use Illuminate\Container\Attributes\Auth;
-use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
-use Spatie\Permission\Traits\HasRoles;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
-
+use Spatie\Permission\Traits\HasRoles;
 
 class Usuario extends Authenticatable
 {
     //
-    use HasFactory, Notifiable, HasRoles;
+    use HasFactory, HasRoles, Notifiable;
 
     protected $table = 'usuarios';
 
@@ -24,7 +21,7 @@ class Usuario extends Authenticatable
         'apellido',
         'nuip',
         'correo',
-        'password_hash'
+        'password_hash',
     ];
 
     protected $hidden = [
@@ -55,21 +52,25 @@ class Usuario extends Authenticatable
     }*/
 
     // Relación muchos-a-muchos con Grados y Grupos (a través de usuario_grado)
-    public function grados() {
+    public function grados()
+    {
         return $this->belongsToMany(Grado::class, 'usuario_grado', 'usuario_id');
     }
 
-    public function grupos() {
+    public function grupos()
+    {
         return $this->belongsToMany(Grupo::class, 'usuario_grado', 'usuario_id');
     }
 
     // Relación con Notas (como estudiante)
-    public function notas() {
+    public function notas()
+    {
         return $this->hasMany(Nota::class, 'estudiante_id');
     }
 
     // Relación con Materias (como profesor)
-    public function materiasComoProfesor() {
+    public function materiasComoProfesor()
+    {
         return $this->hasMany(Materia::class, 'profesor_id');
     }
 
@@ -79,37 +80,46 @@ class Usuario extends Authenticatable
     }
 
     // Relación con Archivos
-    public function archivos() {
+    public function archivos()
+    {
         return $this->hasMany(UsuarioArchivo::class, 'usuario_id');
     }
 
-    public function informacion() {
+    public function informacion()
+    {
         return $this->hasOne(UsuarioInformacion::class, 'usuario_id');
     }
 
-    public function infoMedica() {
+    public function infoMedica()
+    {
         return $this->hasOne(UsuarioInfoMedica::class, 'usuario_id');
     }
 
-    public function estadoLaboral() {
+    public function estadoLaboral()
+    {
         return $this->hasOne(UsuarioEstadoLaboral::class, 'usuario_id');
     }
 
-    public function infoDocumentos() {
+    public function infoDocumentos()
+    {
         return $this->hasMany(UsuarioInfoDocumento::class, 'usuario_id');
     }
+
     public function bloqueos()
     {
         return $this->hasOne(UsuarioBLoqueado::class, 'usuario_id');
     }
+
     public function notasMateria()
     {
         return $this->hasMany(NotaFinalMateria::class, 'estudiante_id', 'id');
     }
+
     public function comentariosPeriodo()
     {
         return $this->hasMany(ComentarioEstudiantePeriodo::class, 'estudiante_id', 'id');
     }
+
     public function retirados()
     {
         return $this->hasOne(UsuarioRetirado::class, 'usuario_id');
