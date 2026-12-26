@@ -15,6 +15,8 @@ return [
 
     'default' => env('FILESYSTEM_DISK', 'local'),
 
+    'documentos_disk' => env('DOCUMENTOS_DISK', 'documentos'),
+
     /*
     |--------------------------------------------------------------------------
     | Filesystem Disks
@@ -34,6 +36,29 @@ return [
             'driver' => 'local',
             'root' => storage_path('app/private'),
             'serve' => true,
+            'throw' => false,
+            'report' => false,
+        ],
+
+        'documentos' => [
+            'driver' => 'local',
+            'root' => env('DOCUMENTOS_ROOT', storage_path('app/private')),
+            'visibility' => 'private',
+            'serve' => true,
+            'throw' => false,
+            'report' => false,
+        ],
+
+        'documentos_s3' => [
+            'driver' => 's3',
+            'key' => env('DOCUMENTOS_AWS_ACCESS_KEY_ID', env('AWS_ACCESS_KEY_ID')),
+            'secret' => env('DOCUMENTOS_AWS_SECRET_ACCESS_KEY', env('AWS_SECRET_ACCESS_KEY')),
+            'region' => env('DOCUMENTOS_AWS_DEFAULT_REGION', env('AWS_DEFAULT_REGION')),
+            'bucket' => env('DOCUMENTOS_AWS_BUCKET', env('AWS_BUCKET')),
+            'url' => env('DOCUMENTOS_AWS_URL', env('AWS_URL')),
+            'endpoint' => env('DOCUMENTOS_AWS_ENDPOINT', env('AWS_ENDPOINT')),
+            'use_path_style_endpoint' => env('DOCUMENTOS_AWS_USE_PATH_STYLE_ENDPOINT', env('AWS_USE_PATH_STYLE_ENDPOINT', false)),
+            'visibility' => 'private',
             'throw' => false,
             'report' => false,
         ],

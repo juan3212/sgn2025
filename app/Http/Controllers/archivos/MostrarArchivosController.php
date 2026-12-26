@@ -3,77 +3,80 @@
 namespace App\Http\Controllers\archivos;
 
 use App\Http\Controllers\Controller;
-use Illuminate\Http\Request;
+use App\Services\DocumentoStorageService;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 
 class MostrarArchivosController extends Controller
 {
+    private DocumentoStorageService $documentoStorage;
+
+    public function __construct(?DocumentoStorageService $documentoStorage = null)
+    {
+        $this->documentoStorage = $documentoStorage ?? app(DocumentoStorageService::class);
+    }
+
     public function mostrar($path, $ver)
     {
         $usuarioActual = Auth::user();
-        if (!$usuarioActual) {
-            abort(401, "No autenticado");
+        if (! $usuarioActual) {
+            abort(401, 'No autenticado');
         }
 
-        // Sanitización básica: evitar path traversal y caracteres nulos
-        $cleanPath = str_replace('\\', '/', (string)$path);
-        if (str_contains($cleanPath, '..') || str_contains($cleanPath, "\0")) {
-            abort(404, "Archivo no encontrado");
+        $cleanPath = $this->documentoStorage->normalizePath((string) $path);
+        if ($cleanPath === null) {
+            abort(404, 'Archivo no encontrado');
         }
 
-        $baseDir = realpath(storage_path("app/private"));
-        if (!$baseDir) {
-            abort(404, "Archivo no encontrado");
+        if (! $this->usuarioPuedeAcceder($usuarioActual, $cleanPath)) {
+            abort(403, 'No tiene permisos para acceder a este archivo');
         }
 
-        $targetPath = $baseDir . DIRECTORY_SEPARATOR . str_replace('/', DIRECTORY_SEPARATOR, ltrim($cleanPath, '/'));
-        $realTargetPath = realpath($targetPath);
-
-        // Validar que el archivo exista en disco, sea un archivo regular y esté estrictamente dentro de storage/app/private
-        if (!$realTargetPath || !is_file($realTargetPath) || !str_starts_with($realTargetPath, $baseDir)) {
-            abort(404, "Archivo no encontrado");
+        $response = $this->documentoStorage->response($cleanPath);
+        if ($response === null) {
+            abort(404, 'Archivo no encontrado');
         }
 
-        // Control de autorización estricto
-        $isPrivileged = $usuarioActual->hasRole(['administrador', 'profesor', 'Super-Admin']);
+        return $response;
+    }
 
-        if (!$isPrivileged) {
-            $userNuip = (string)$usuarioActual->nuip;
-            $allowedNuips = !empty($userNuip) ? [$userNuip] : [];
+    private function usuarioPuedeAcceder(Authenticatable $usuarioActual, string $cleanPath): bool
+    {
+        if (method_exists($usuarioActual, 'hasRole') && $usuarioActual->hasRole(['administrador', 'profesor', 'Super-Admin'])) {
+            return true;
+        }
 
-            // Si es acudiente/padre, permitir también los documentos de sus hijos a cargo
-            $childrenNuips = DB::table('usuario_has_child')
-                ->join('usuarios', 'usuarios.id', '=', 'usuario_has_child.child_id')
-                ->where('usuario_has_child.parent_id', $usuarioActual->id)
-                ->pluck('usuarios.nuip')
-                ->map(fn($n) => (string)$n)
-                ->toArray();
+        $userNuip = trim((string) ($usuarioActual->nuip ?? ''));
+        $allowedNuips = $userNuip !== '' ? [$userNuip] : [];
 
-            // Si es estudiante, permitir también los documentos de sus padres/acudientes vinculados
-            $parentsNuips = DB::table('usuario_has_child')
-                ->join('usuarios', 'usuarios.id', '=', 'usuario_has_child.parent_id')
-                ->where('usuario_has_child.child_id', $usuarioActual->id)
-                ->pluck('usuarios.nuip')
-                ->map(fn($n) => (string)$n)
-                ->toArray();
+        // Si es acudiente/padre, permitir también los documentos de sus hijos a cargo
+        $childrenNuips = DB::table('usuario_has_child')
+            ->join('usuarios', 'usuarios.id', '=', 'usuario_has_child.child_id')
+            ->where('usuario_has_child.parent_id', $usuarioActual->getAuthIdentifier())
+            ->pluck('usuarios.nuip')
+            ->map(fn ($n) => trim((string) $n))
+            ->filter(fn ($n) => $n !== '')
+            ->toArray();
 
-            $allowedNuips = array_merge($allowedNuips, $childrenNuips, $parentsNuips);
+        // Si es estudiante, permitir también los documentos de sus padres/acudientes vinculados
+        $parentsNuips = DB::table('usuario_has_child')
+            ->join('usuarios', 'usuarios.id', '=', 'usuario_has_child.parent_id')
+            ->where('usuario_has_child.child_id', $usuarioActual->getAuthIdentifier())
+            ->pluck('usuarios.nuip')
+            ->map(fn ($n) => trim((string) $n))
+            ->filter(fn ($n) => $n !== '')
+            ->toArray();
 
-            $pathSegments = explode('/', $cleanPath);
-            $hasAccess = false;
-            foreach ($allowedNuips as $nuip) {
-                if (!empty($nuip) && in_array($nuip, $pathSegments, true)) {
-                    $hasAccess = true;
-                    break;
-                }
-            }
+        $allowedNuips = array_merge($allowedNuips, $childrenNuips, $parentsNuips);
+        $pathSegments = explode('/', $cleanPath);
 
-            if (!$hasAccess) {
-                abort(403, "No tiene permisos para acceder a este archivo");
+        foreach ($allowedNuips as $nuip) {
+            if ($nuip !== '' && in_array($nuip, $pathSegments, true)) {
+                return true;
             }
         }
 
-        return response()->file($realTargetPath);
+        return false;
     }
 }
