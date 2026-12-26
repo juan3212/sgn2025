@@ -63,6 +63,7 @@ function setupNotasPeriodoSqliteSchema(): void
         $table->string('nuip')->unique();
         $table->string('correo')->unique();
         $table->string('password_hash');
+        $table->boolean('retirado')->default(false);
         $table->rememberToken();
         $table->timestamps();
     });
