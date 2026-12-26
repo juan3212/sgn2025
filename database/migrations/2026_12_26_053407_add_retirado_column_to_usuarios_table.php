@@ -5,6 +5,13 @@ use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
+/**
+ * Agrega la columna indexada `usuarios.retirado` y sincroniza el backfill desde `usuario_retirado`.
+ *
+ * Nota operativa (multi-BD `sgn{YYYY}` y colas): ejecutar en todos los esquemas `sgn{YYYY}`
+ * activos e históricos dentro de ventana de mantenimiento (o re-ejecutar el backfill tras el deploy)
+ * y reiniciar los workers con `php artisan queue:restart`. Ver `docs/despliegue-b5-usuario-retirado.md`.
+ */
 return new class extends Migration
 {
     /**
