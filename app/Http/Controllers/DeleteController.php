@@ -2,11 +2,13 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Actividad;
 use App\Models\Materia;
 use Exception;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Validation\ValidationException;
 
@@ -48,7 +50,7 @@ class DeleteController extends Controller
             return response()->json(['error' => 'Función no autorizada'], 403);
         }
 
-        if ($controllerName === 'Materias') {
+        if (in_array($controllerName, ['Materias', 'Actividades'], true)) {
             $request->validate([
                 'id' => 'required|integer|min:1',
             ]);
@@ -62,6 +64,8 @@ class DeleteController extends Controller
         }
 
         try {
+            $this->authorizeLegacyController($controllerName);
+
             if (! class_exists($controllerClass)) {
                 return response()->json(['error' => 'Controlador no encontrado'], 404);
             }
@@ -77,6 +81,8 @@ class DeleteController extends Controller
 
             if (! $isService && $controllerName === 'Materias' && $functionName === 'destroy') {
                 $result = $controllerInstance->destroy(Materia::findOrFail($id));
+            } elseif (! $isService && $controllerName === 'Actividades' && $functionName === 'destroy') {
+                $result = $controllerInstance->destroy(Actividad::findOrFail($id));
             } else {
                 $result = $controllerInstance->$functionName($id);
             }
@@ -122,7 +128,19 @@ class DeleteController extends Controller
             }
         }
 
+        if ($modelName === 'Actividad') {
+            try {
+                return app()->make(ActividadesController::class)->bulkDestroy($request);
+            } catch (AuthorizationException $e) {
+                return response()->json(['error' => 'No autorizado para eliminar estos elementos'], 403);
+            } catch (ValidationException $e) {
+                throw $e;
+            }
+        }
+
         try {
+            Gate::authorize('deleteAny', Materia::class);
+
             $modelClass = 'App\\Models\\'.$modelName;
 
             if (! class_exists($modelClass)) {
@@ -147,5 +165,16 @@ class DeleteController extends Controller
 
             return response()->json(['error' => 'Ha ocurrido un error al eliminar los elementos'], 500);
         }
+    }
+
+    private function authorizeLegacyController(string $controllerName): void
+    {
+        if ($controllerName === 'Actividades') {
+            Gate::authorize('deleteAny', Actividad::class);
+
+            return;
+        }
+
+        Gate::authorize('deleteAny', Materia::class);
     }
 }

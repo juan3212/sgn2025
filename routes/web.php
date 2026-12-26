@@ -163,6 +163,21 @@ Route::get("actividades/data", [
 ])
     ->middleware(["auth"])
     ->name("actividades.data");
+
+Route::delete("actividades/{actividad}", [
+    App\Http\Controllers\ActividadesController::class,
+    "destroy",
+])
+    ->whereNumber("actividad")
+    ->middleware(["auth"])
+    ->name("actividades.destroy");
+
+Route::post("actividades/bulk-delete", [
+    App\Http\Controllers\ActividadesController::class,
+    "bulkDestroy",
+])
+    ->middleware(["auth"])
+    ->name("actividades.bulk-destroy");
 #notas
 Route::get("notas/{actividad_id}", [
     App\Http\Controllers\NotasController::class,
@@ -233,10 +248,13 @@ Route::get("/edit/materias/{materia}", [
     ->name("materias.edit");
 
 #edit actividades
-Route::get("/edit/actividades/{id}", function ($id) {
-    return view("edit.actividades", ["id" => $id]);
-})
-    ->middleware(["auth", "permission:administrar actividades"])
+Route::get("/edit/actividades/{actividad}", [
+    App\Http\Controllers\ActividadesController::class,
+    "edit",
+])
+    ->whereNumber("actividad")
+    ->middleware(["auth"])
+    ->can("update", "actividad")
     ->name("actividades.edit");
 
 #vistas tipo edit
@@ -284,22 +302,13 @@ Route::get("create-periodo/{id}", function ($id) {
     ->middleware(["auth", "permission:administrar periodos"])
     ->name("create-periodo");
 
-Route::get("create-actividad/{materia}/{periodo}/{competencia}", function (
-    $materia,
-    $periodo,
-    $competencia,
-) {
-    return view("form-template", [
-        "formComponent" => "forms.actividades-form",
-        "formTitle" => "Agregar actividades",
-        "params" => [
-            "materia" => $materia,
-            "periodo" => $periodo,
-            "competencia" => $competencia,
-        ],
-    ]);
-})
-    ->middleware(["auth", "permission:administrar actividades"])
+Route::get("create-actividad/{materia}/{periodo}/{competencia}", [
+    App\Http\Controllers\ActividadesController::class,
+    "create",
+])
+    ->whereNumber("materia")
+    ->middleware(["auth"])
+    ->can("create", [App\Models\Actividad::class, "materia"])
     ->name("create-actividad");
 
 #Rutas tipo DELETE
@@ -307,14 +316,14 @@ Route::post("generic-delete", [
     App\Http\Controllers\DeleteController::class,
     "delete",
 ])
-    ->middleware(["auth", "can:deleteAny," . App\Models\Materia::class])
+    ->middleware(["auth"])
     ->name("generic-delete");
 
 Route::post("bulk-delete", [
     App\Http\Controllers\DeleteController::class,
     "bulkDelete",
 ])
-    ->middleware(["auth", "can:deleteAny," . App\Models\Materia::class])
+    ->middleware(["auth"])
     ->name("bulk-delete");
 
 # Dashboard Administrador
