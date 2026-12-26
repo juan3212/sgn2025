@@ -6,6 +6,7 @@ use App\Exports\FacturacionExport;
 use App\Exports\InformeMateriasReprobadasExport;
 use App\Http\Controllers\Controller;
 use App\Services\ExportDataService;
+use App\Services\InformeNotasService;
 use Illuminate\Http\Request;
 use Maatwebsite\Excel\Facades\Excel;
 
@@ -19,23 +20,29 @@ class informesController extends Controller
     public $tipoInformeAllowed = ['reprobados', 'materias'];
     public $materiasParaInforme = 1; //cantidad de materias perdidas con las que reprueba o genera informe
 
+    private ?InformeNotasService $informeNotasService;
+
+    public function __construct(?InformeNotasService $informeNotasService = null)
+    {
+        $this->informeNotasService = $informeNotasService;
+    }
+
     public function generarInforme($grado = null, $grupo = null, $materia = null, $periodoId = null, $tipoInforme = 'reprobados', $incluirPeriodoActual = true)
     {
+        $tipoInformeNormalizado = (string) $tipoInforme;
+
         $this->grado = $grado;
         $this->grupo = $grupo;
         $this->materia = $materia;
         $this->periodoId = $periodoId;
+        $this->materiasParaInforme = $tipoInformeNormalizado === 'reprobados' ? 3 : 1;
 
-        if ($tipoInforme == 'reprobados') {
-            $this->materiasParaInforme = 3;
-        }
-
-        return app(ExportDataService::class)->generarInformeMaterias(
+        return ($this->informeNotasService ?? app(InformeNotasService::class))->generarInforme(
             $grado,
             $grupo,
             $materia,
             $periodoId,
-            (string) $tipoInforme,
+            $tipoInformeNormalizado,
             (bool) $incluirPeriodoActual,
         );
     }

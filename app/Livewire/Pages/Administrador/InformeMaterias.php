@@ -7,7 +7,7 @@ use App\Models\Grado;
 use App\Models\Grupo;
 use App\Models\Materia;
 use App\Models\Periodo;
-use App\Http\Controllers\administrador\informesController;
+use App\Services\InformeNotasService;
 use App\Exports\InformeMateriasReprobadasExport;
 use Maatwebsite\Excel\Facades\Excel;
 use Maatwebsite\Excel\Excel as ExcelWriter;
@@ -61,8 +61,7 @@ class InformeMaterias extends Component
 
     public function getInforme()
     {
-        $informeController = new informesController();
-        $this->informe = $informeController->generarInforme(
+        $this->informe = app(InformeNotasService::class)->generarInforme(
             $this->gradoSelected ?: null,
             $this->grupoSelected ?: null,
             $this->materiaSelected ?: null,

@@ -2,7 +2,6 @@
 
 namespace App\Services;
 
-use App\Http\Controllers\notasActividadesController;
 use App\Models\Actividad;
 use App\Models\Materia;
 use App\Models\Nota;
@@ -12,6 +11,15 @@ use App\Models\NotaRecuperacion;
 use App\Models\UsuarioGrado;
 use Illuminate\Support\Facades\DB;
 
+/**
+ * Servicio de dominio para cambio de grado/grupo y promoción de estudiantes.
+ *
+ * Seguridad y límites de responsabilidad:
+ * - Este servicio puede ejecutarse en contexto CLI/colas (p. ej. `ChangeGradeImport` desde
+ *   `ImportarArchivoJob`), donde no existe sesión HTTP autenticada (`Auth::user()`).
+ * - La autorización administrativa (p. ej. middleware `permission:administrar usuarios` en
+ *   `usuarios/import-grades`) y la validación de entrada son responsabilidad exclusiva del invocador.
+ */
 class CambiarGradoUsuarioService
 {
     public function __construct()
@@ -290,10 +298,18 @@ class CambiarGradoUsuarioService
         }
     }
 
+    /**
+     * Migra notas equivalentes y promueve al estudiante a un grado diferente de forma atómica.
+     *
+     * Persiste el lote completo mediante `NotaFinalService::persistNotasBatch()` (sin depender de
+     * controladores HTTP ni de sesión autenticada) junto con `changeGrade()` dentro de una única
+     * transacción, recalculando notas finales una sola vez por promoción.
+     */
     public function changeGradePromotedUser($usuarioId, $materiasNew, $materiasCurrent, $periodo, $nuevoGrado, $nuevoCurso)
     {
+        $notasPromovidas = [];
 
-        $materiasNew->each(function ($materiaNew) use ($periodo, $materiasCurrent) {
+        $materiasNew->each(function ($materiaNew) use ($periodo, $materiasCurrent, &$notasPromovidas) {
             $materia = $materiasCurrent->firstWhere('materia_id', $materiaNew->materia_id);
             if ($materia) {
                 $competencias = $materia->competencias->where('periodo_id', $periodo)->sortBy('competencia_id')->values()->toArray();
@@ -303,24 +319,17 @@ class CambiarGradoUsuarioService
                     foreach ($competencias as $index => $cOld) {
                         $cNew = $competenciasNew[$index];
                         $actividades = $materia->actividades->where('competencia_id', $cOld['id']);
-                        $actividadesNew = $materiaNew->actividades->where('competencia_id', $cNew['id']);
+                        $actividadesNew = $materiaNew->actividades->where('competencia_id', $cNew['id'])->values();
                         $sameActividades = count($actividades) == count($actividadesNew);
 
                         if ($sameActividades) {
                             $notas = $actividades->pluck('notas')->values()->flatten()->toArray();
-                            $notasPush = array_map(function ($nota, $index) use ($actividadesNew) {
-                                $notaObject = [];
-                                $notaObject['actividad_id'] = $actividadesNew[$index]->id;
-                                $notaObject['estudiante_id'] = $nota['estudiante_id'];
-                                $notaObject['valor'] = $nota['valor'];
-
-                                return $notaObject;
-                            }, $notas, array_keys($notas));
-                            if ($notas) {
-                                $notasOb = ['notas' => $notasPush];
-                                $notasOb = new \Illuminate\Http\Request($notasOb);
-                                $notasController = new notasActividadesController;
-                                $notasController->saveNotasActividades($notasOb);
+                            foreach ($notas as $notaIndex => $nota) {
+                                $notasPromovidas[] = [
+                                    'actividad_id' => $actividadesNew[$notaIndex]->id,
+                                    'estudiante_id' => $nota['estudiante_id'],
+                                    'valor' => $nota['valor'],
+                                ];
                             }
                         }
                     }
@@ -329,7 +338,15 @@ class CambiarGradoUsuarioService
             }
         });
 
-        $this->changeGrade($usuarioId, $nuevoGrado, $nuevoCurso);
+        DB::transaction(function () use ($notasPromovidas, $usuarioId, $nuevoGrado, $nuevoCurso): void {
+            if ($notasPromovidas !== []) {
+                NotaFinalService::persistNotasBatch(
+                    NotaFinalService::normalizeNotasBatch($notasPromovidas),
+                );
+            }
+
+            $this->changeGrade($usuarioId, $nuevoGrado, $nuevoCurso);
+        });
     }
 
     private function changeGrade($usuarioId, $nuevoGrado, $nuevoCurso)
