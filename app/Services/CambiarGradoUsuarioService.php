@@ -2,14 +2,12 @@
 
 namespace App\Services;
 
-use App\Models\Actividad;
 use App\Models\Materia;
-use App\Models\Nota;
-use App\Models\NotaFinalCompetencia;
-use App\Models\NotaFinalMateria;
 use App\Models\NotaRecuperacion;
 use App\Models\UsuarioGrado;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 
 /**
  * Servicio de dominio para cambio de grado/grupo y promoción de estudiantes.
@@ -22,6 +20,8 @@ use Illuminate\Support\Facades\DB;
  */
 class CambiarGradoUsuarioService
 {
+    private const UPSERT_CHUNK_SIZE = 500;
+
     public function __construct()
     {
         //
@@ -30,272 +30,372 @@ class CambiarGradoUsuarioService
     public function changeGradeUser($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso, $periodo)
     {
         $isTheSameGrade = $gradoActual == $nuevoGrado;
+
         $materiasNewGrade = Materia::with([
-            'competencias' => function ($query) use ($usuarioId) {
-                $query->with(['notasCompetencia' => function ($query) use ($usuarioId) {
-                    $query->where('estudiante_id', $usuarioId);
-                }]);
+            'competencias' => function ($query) use ($periodo) {
+                $query->where('competencias.periodo_id', $periodo);
             },
             'notasMateria' => function ($query) use ($periodo, $usuarioId) {
-                $query->where('estudiante_id', $usuarioId);
-                $query->where('periodo_id', $periodo);
+                $query->where('estudiante_id', $usuarioId)
+                    ->where('periodo_id', $periodo);
             },
             'actividades' => function ($query) use ($periodo, $usuarioId) {
                 $query->with(['notas' => function ($query) use ($usuarioId) {
                     $query->where('estudiante_id', $usuarioId);
-                }]);
-                $query->where('periodo_id', $periodo);
-            }])->where('grado_id', $nuevoGrado)->where('grupo_id', $nuevoCurso)->get();
+                }])->where('periodo_id', $periodo);
+            },
+        ])->where('grado_id', $nuevoGrado)->where('grupo_id', $nuevoCurso)->get();
+
         $materiasCurrent = Materia::with([
-            'competencias' => function ($query) use ($usuarioId) {
-                $query->with(['notasCompetencia' => function ($query) use ($usuarioId) {
-                    $query->where('estudiante_id', $usuarioId);
-                }]);
+            'competencias' => function ($query) use ($periodo) {
+                $query->where('competencias.periodo_id', $periodo);
             },
             'notasMateria' => function ($query) use ($periodo, $usuarioId) {
-                $query->where('estudiante_id', $usuarioId);
-                $query->where('periodo_id', $periodo);
+                $query->where('estudiante_id', $usuarioId)
+                    ->where('periodo_id', $periodo);
             },
             'recuperaciones' => function ($query) use ($periodo, $usuarioId) {
-                $query->where('estudiante_id', $usuarioId);
-                $query->where('periodo_id', $periodo);
+                $query->where('estudiante_id', $usuarioId)
+                    ->where('periodo_id', $periodo);
             },
             'actividades' => function ($query) use ($periodo, $usuarioId) {
                 $query->with(['notas' => function ($query) use ($usuarioId) {
                     $query->where('estudiante_id', $usuarioId);
-                }]);
-                $query->where('periodo_id', $periodo);
-            }])->where('grado_id', $gradoActual)->where('grupo_id', $cursoActual)->get();
+                }])->where('periodo_id', $periodo);
+            },
+        ])->where('grado_id', $gradoActual)->where('grupo_id', $cursoActual)->get();
 
         if (! $isTheSameGrade) {
             return $this->changeGradePromotedUser($usuarioId, $materiasNewGrade, $materiasCurrent, $periodo, $nuevoGrado, $nuevoCurso);
-
         }
-        $materiasAreEqual = $materiasCurrent->pluck('materia_id')->diff($materiasNewGrade->pluck('materia_id'))->isEmpty();
 
-        DB::beginTransaction();
-        try {
-            foreach ($materiasCurrent as $materia) {
-                $materiaNew = $materiasNewGrade->firstWhere('materia_id', $materia->materia_id);
-                if ($materiaNew) {
-                    $competenciasNew = $materiaNew->competencias;
-                    $competenciasCurrent = $materia->competencias;
-                    $competenciasAreEqual = $competenciasCurrent->pluck('id')->diff($competenciasNew->pluck('id'))->isEmpty();
+        $oldMateriaIds = $materiasCurrent->pluck('id')->all();
 
-                    if ($competenciasAreEqual) {
-                        $actividadesNew = $materiasNewGrade->firstWhere('materia_id', $materia->materia_id)->actividades;
-                        $actividadesCurrent = $materia->actividades;
-                        $actividadesAreEqual = $actividadesCurrent->pluck('competencia_id')->diff($actividadesNew->pluck('competencia_id'))->isEmpty();
+        $notasCompetenciasPorMateria = $oldMateriaIds === []
+            ? collect()
+            : DB::table('notas_finales_competencias')
+                ->join('competencias', 'competencias.id', '=', 'notas_finales_competencias.competencia_id')
+                ->where('notas_finales_competencias.estudiante_id', $usuarioId)
+                ->whereIn('notas_finales_competencias.materia_id', $oldMateriaIds)
+                ->where('competencias.periodo_id', $periodo)
+                ->select(
+                    'notas_finales_competencias.materia_id',
+                    'notas_finales_competencias.competencia_id',
+                    'notas_finales_competencias.nota_final',
+                    'competencias.porcentaje as competencia_porcentaje',
+                )
+                ->get()
+                ->groupBy('materia_id');
 
-                        if ($actividadesAreEqual) {
+        $notasParaPersistir = [];
+        $fallbackCompetenciasRows = [];
+        $fallbackMateriasRows = [];
+        $recuperacionesParaGuardar = [];
 
-                            if ($actividadesCurrent->isNotEmpty()) {
-                                $notasCurrent = $actividadesCurrent->pluck('notas')->flatten();
+        foreach ($materiasCurrent as $materia) {
+            $materiaNew = $materiasNewGrade->firstWhere('materia_id', $materia->materia_id);
+            if (! $materiaNew) {
+                continue;
+            }
 
-                                if ($notasCurrent->isNotEmpty()) {
+            $competenciasOld = $materia->competencias->where('periodo_id', $periodo)->values();
+            $competenciasNew = $materiaNew->competencias->where('periodo_id', $periodo)->values();
+            $competenciasOldById = $competenciasOld->keyBy('id');
+            $competenciasNewById = $competenciasNew->keyBy('id');
+            $compMap = $this->mapCompetencias($competenciasOld, $competenciasNew);
 
-                                    $newNotas = $notasCurrent->map(function ($nota) use ($actividadesNew, $actividadesCurrent, $materiaNew) {
+            $notasMateriaMigradas = 0;
+            $fullyRecalculable = true;
 
-                                        $currentActivity = $actividadesCurrent->firstWhere('id', $nota->actividad_id);
-                                        $actividadNewId = null;
-
-                                        // 1. Intento de Búsqueda Exacta
-                                        $actividadNewId = $actividadesNew->where('nombre', $currentActivity->nombre)
-                                            ->where('competencia_id', $currentActivity->competencia_id)
-                                            ->where('materia_id', $materiaNew->id)
-                                            ->first();
-
-                                        // 2. NUEVO Fallback 3: Mapeo posicional por orden de creación (Tu idea)
-                                        // Se ejecuta solo si todo lo anterior falló
-                                        if (! $actividadNewId) {
-                                            // Obtenemos las actividades de esa competencia específica y las ordenamos por ID
-                                            $oldActsInComp = $actividadesCurrent->where('competencia_id', $currentActivity->competencia_id)->sortBy('id')->values();
-                                            $newActsInComp = $actividadesNew->where('competencia_id', $currentActivity->competencia_id)->sortBy('id')->values();
-
-                                            // Validamos si tienen la misma cantidad de actividades
-                                            if ($oldActsInComp->count() > 0 && $oldActsInComp->count() === $newActsInComp->count()) {
-
-                                                // Buscamos qué posición (índice 0, 1, 2...) ocupa la actividad actual en el curso viejo
-                                                $index = $oldActsInComp->search(function ($item) use ($currentActivity) {
-                                                    return $item->id === $currentActivity->id;
-                                                });
-
-                                                // Si encontramos la posición, asignamos la actividad del curso nuevo que esté en esa misma posición
-                                                if ($index !== false) {
-                                                    $actividadNewId = $newActsInComp->get($index);
-                                                }
-                                            }
-                                        }
-
-                                        // Guardado de la nota si encontramos una equivalencia en cualquiera de los pasos
-                                        if ($actividadNewId) {
-                                            $saveNota = Nota::updateOrCreate([
-                                                'estudiante_id' => $nota->estudiante_id,
-                                                'actividad_id' => $actividadNewId->id,
-                                            ], [
-                                                'valor' => $nota->valor,
-                                            ]);
-
-                                            return [
-                                                'save' => $saveNota,
-                                                'new' => [
-                                                    'estudiante_id' => $nota->estudiante_id,
-                                                    'actividad_id' => $actividadNewId->id,
-                                                    'valor' => $nota->valor,
-                                                ],
-                                            ];
-                                        }
-                                    });
-
-                                    $notaMateriaCurrent = $materia->notasMateria;
-                                    if (! $notaMateriaCurrent->isEmpty()) {
-                                        $notaMateriaNew = NotaFinalMateria::updateOrCreate([
-                                            'estudiante_id' => $usuarioId,
-                                            'materia_id' => $materiaNew->id,
-                                            'periodo_id' => $periodo,
-                                        ], [
-                                            'nota_final' => $notaMateriaCurrent->first()->nota_final ?? 0,
-                                        ]);
-                                    }
-
-                                    $notasCompetenciasCurrent = $materia->competencias->pluck('notasCompetencia')->flatten();
-                                    foreach ($notasCompetenciasCurrent as $notaCompetencia) {
-                                        $notaCompetenciaNew = NotaFinalCompetencia::updateOrCreate([
-                                            'estudiante_id' => $usuarioId,
-                                            'materia_id' => $materiaNew->id,
-                                            'competencia_id' => $notaCompetencia->competencia_id,
-                                        ], [
-                                            'nota_final' => $notaCompetencia->nota_final,
-                                        ]);
-                                    }
-
-                                    $recuperacionesCurrent = $materia->recuperaciones;
-                                    $recuperacionesNew = NotaRecuperacion::updateOrCreate([
-                                        'estudiante_id' => $usuarioId,
-                                        'materia_id' => $materiaNew->id,
-                                        'periodo_id' => $periodo,
-                                    ], [
-                                        'nota_recuperacion' => $recuperacionesCurrent->first()->nota_final ?? 0,
-                                    ]);
-
-                                }
-                            }
-                        } else {
-                            if ($actividadesCurrent->count() > $actividadesNew->count()) {
-                                $notasCurrent = $actividadesCurrent->pluck('notas')->flatten();
-                                $actividadesCurrent->each(function ($actividad) use ($materiaNew, $usuarioId) {
-                                    $newActividad = Actividad::create([
-                                        'nombre' => $actividad->nombre,
-                                        'descripcion' => $actividad->descripcion,
-                                        'tipo_nota' => $actividad->tipo_nota,
-                                        'competencia_id' => $actividad->competencia_id,
-                                        'materia_id' => $materiaNew->id,
-                                        'periodo_id' => $actividad->periodo_id,
-                                        'porcentaje' => $actividad->porcentaje,
-                                    ]);
-                                    $nota = $actividad->notas->first();
-                                    Nota::create([
-                                        'estudiante_id' => $usuarioId,
-                                        'actividad_id' => $newActividad->id,
-                                        'valor' => $nota->valor ?? 0,
-                                    ]);
-                                });
-                            }
-                        }
-
-                    }
+            // Verificar actividades con nota cuya competencia no pudo mapearse
+            foreach ($materia->actividades as $actOld) {
+                if ($actOld->notas->isNotEmpty() && ! isset($compMap[(int) $actOld->competencia_id])) {
+                    $fullyRecalculable = false;
                 }
             }
 
-            $this->changeGrade($usuarioId, $nuevoGrado, $nuevoCurso);
+            foreach ($compMap as $oldCompId => $newCompId) {
+                $oldComp = $competenciasOldById->get($oldCompId);
+                $newComp = $competenciasNewById->get($newCompId);
+                if ($oldComp && $newComp && (float) $oldComp->porcentaje !== (float) $newComp->porcentaje) {
+                    $fullyRecalculable = false;
+                }
 
-            DB::commit();
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw $e;
+                $oldActs = $materia->actividades->where('competencia_id', $oldCompId)->sortBy('id')->values();
+                $newActs = $materiaNew->actividades->where('competencia_id', $newCompId)->sortBy('id')->values();
+                $actMap = $this->mapActividades($oldActs, $newActs);
+
+                foreach ($oldActs as $oldAct) {
+                    $nota = $oldAct->notas->first();
+                    if (! $nota) {
+                        continue;
+                    }
+
+                    if (! isset($actMap[(int) $oldAct->id])) {
+                        $fullyRecalculable = false;
+
+                        continue;
+                    }
+
+                    $row = [
+                        'estudiante_id' => (int) $usuarioId,
+                        'actividad_id' => (int) $actMap[(int) $oldAct->id],
+                        'valor' => $nota->valor,
+                    ];
+                    if ($nota->observacion !== null) {
+                        $row['observacion'] = $nota->observacion;
+                    }
+
+                    $notasParaPersistir[] = $row;
+                    $notasMateriaMigradas++;
+                }
+            }
+
+            $nfcOldMateria = $notasCompetenciasPorMateria->get($materia->id, collect());
+            foreach ($nfcOldMateria as $nfcOld) {
+                if (! isset($compMap[(int) $nfcOld->competencia_id])) {
+                    $fullyRecalculable = false;
+                }
+            }
+
+            // Si no se pudieron mapear todas las actividades/competencias con igual porcentaje,
+            // preservamos las notas finales del periodo para no perder calificaciones.
+            if (! $fullyRecalculable || $notasMateriaMigradas === 0) {
+                foreach ($nfcOldMateria as $nfcOld) {
+                    $targetCompId = $compMap[(int) $nfcOld->competencia_id] ?? null;
+                    if ($targetCompId === null) {
+                        continue;
+                    }
+
+                    $targetComp = $competenciasNewById->get($targetCompId);
+                    $notaFinalComp = $this->scaleNotaCompetencia(
+                        (float) $nfcOld->nota_final,
+                        (float) $nfcOld->competencia_porcentaje,
+                        $targetComp ? (float) $targetComp->porcentaje : (float) $nfcOld->competencia_porcentaje,
+                    );
+
+                    $fallbackCompetenciasRows[] = [
+                        'estudiante_id' => (int) $usuarioId,
+                        'materia_id' => (int) $materiaNew->id,
+                        'competencia_id' => (int) $targetCompId,
+                        'nota_final' => $notaFinalComp,
+                    ];
+                }
+
+                $notaMateriaOld = $materia->notasMateria->first();
+                if ($notaMateriaOld !== null) {
+                    $fallbackMateriasRows[] = [
+                        'estudiante_id' => (int) $usuarioId,
+                        'materia_id' => (int) $materiaNew->id,
+                        'periodo_id' => (int) $periodo,
+                        'nota_final' => $notaMateriaOld->nota_final,
+                    ];
+                }
+            }
+
+            $recuperacionOld = $materia->recuperaciones->first();
+            if ($recuperacionOld !== null) {
+                $recuperacionesParaGuardar[] = [
+                    'estudiante_id' => (int) $usuarioId,
+                    'materia_id' => (int) $materiaNew->id,
+                    'periodo_id' => (int) $periodo,
+                    'nota_final' => $recuperacionOld->nota_final,
+                ];
+            }
         }
+
+        DB::transaction(function () use (
+            $notasParaPersistir,
+            $fallbackCompetenciasRows,
+            $fallbackMateriasRows,
+            $recuperacionesParaGuardar,
+            $usuarioId,
+            $nuevoGrado,
+            $nuevoCurso,
+        ): void {
+            if ($notasParaPersistir !== []) {
+                NotaFinalService::persistNotasBatch(
+                    NotaFinalService::normalizeNotasBatch($notasParaPersistir),
+                );
+            }
+
+            $this->upsertCompetenciasFinales($fallbackCompetenciasRows);
+            $this->upsertMateriasFinales($fallbackMateriasRows);
+            $this->upsertRecuperaciones($recuperacionesParaGuardar);
+
+            $this->changeGrade($usuarioId, $nuevoGrado, $nuevoCurso);
+        });
     }
 
     public function changeGradeUserAllPeriods($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso, $periodo)
     {
-        $isTheSameGrade = $gradoActual == $nuevoGrado;
-        $update = $isTheSameGrade;
-        $materiasNewGrade = Materia::where('grado_id', $nuevoGrado)->where('grupo_id', $nuevoCurso)->get();
+        $materiasNewGrade = Materia::with([
+            'competencias' => function ($query) use ($periodo) {
+                $query->where('competencias.periodo_id', '<', $periodo);
+            },
+            'actividades' => function ($query) use ($periodo) {
+                $query->where('periodo_id', '<', $periodo);
+            },
+        ])->where('grado_id', $nuevoGrado)->where('grupo_id', $nuevoCurso)->get();
 
-        $materias = Materia::where('grado_id', $gradoActual)->where('grupo_id', $cursoActual)->get();
+        $materiasCurrent = Materia::with([
+            'competencias' => function ($query) use ($periodo) {
+                $query->where('competencias.periodo_id', '<', $periodo);
+            },
+            'actividades' => function ($query) use ($periodo, $usuarioId) {
+                $query->with(['notas' => function ($query) use ($usuarioId) {
+                    $query->where('estudiante_id', $usuarioId);
+                }])->where('periodo_id', '<', $periodo);
+            },
+        ])->where('grado_id', $gradoActual)->where('grupo_id', $cursoActual)->get();
 
-        DB::beginTransaction();
-        try {
-            foreach ($materias as $materia) {
-                $newMateriaId = $materiasNewGrade->where('materia_id', $materia->materia_id)->first()->id ?? null;
-                if ($newMateriaId === null) {
-                    continue;
+        $oldMateriaIds = $materiasCurrent->pluck('id')->all();
+        if ($oldMateriaIds === []) {
+            return;
+        }
+
+        $nfcPorMateria = DB::table('notas_finales_competencias')
+            ->join('competencias', 'competencias.id', '=', 'notas_finales_competencias.competencia_id')
+            ->where('notas_finales_competencias.estudiante_id', $usuarioId)
+            ->whereIn('notas_finales_competencias.materia_id', $oldMateriaIds)
+            ->where('competencias.periodo_id', '<', $periodo)
+            ->select(
+                'notas_finales_competencias.materia_id',
+                'notas_finales_competencias.competencia_id',
+                'notas_finales_competencias.nota_final',
+                'competencias.periodo_id as competencia_periodo_id',
+                'competencias.porcentaje as competencia_porcentaje',
+            )
+            ->get()
+            ->groupBy('materia_id');
+
+        $nfmPorMateria = DB::table('notas_finales_materias')
+            ->where('estudiante_id', $usuarioId)
+            ->whereIn('materia_id', $oldMateriaIds)
+            ->where('periodo_id', '<', $periodo)
+            ->get()
+            ->groupBy('materia_id');
+
+        $recuperacionesPorMateria = DB::table('notas_recuperaciones')
+            ->where('estudiante_id', $usuarioId)
+            ->whereIn('materia_id', $oldMateriaIds)
+            ->where('periodo_id', '<', $periodo)
+            ->get()
+            ->groupBy('materia_id');
+
+        $notasActividadesRows = [];
+        $competenciasFinalesRows = [];
+        $materiasFinalesRows = [];
+        $recuperacionesRows = [];
+
+        foreach ($materiasCurrent as $materia) {
+            $materiaNew = $materiasNewGrade->firstWhere('materia_id', $materia->materia_id);
+            if (! $materiaNew) {
+                continue;
+            }
+
+            $oldCompsByPeriodo = $materia->competencias->groupBy('periodo_id');
+            $newCompsByPeriodo = $materiaNew->competencias->groupBy('periodo_id');
+            $oldActsByPeriodo = $materia->actividades->groupBy('periodo_id');
+            $newActsByPeriodo = $materiaNew->actividades->groupBy('periodo_id');
+            $nfcByPeriodo = $nfcPorMateria->get($materia->id, collect())->groupBy('competencia_periodo_id');
+
+            $periodos = collect()
+                ->merge($oldCompsByPeriodo->keys())
+                ->merge($oldActsByPeriodo->keys())
+                ->merge($nfcByPeriodo->keys())
+                ->unique()
+                ->sort()
+                ->values();
+
+            foreach ($periodos as $pastPeriodo) {
+                $compsOldP = $oldCompsByPeriodo->get($pastPeriodo, collect())->values();
+                $compsNewP = $newCompsByPeriodo->get($pastPeriodo, collect())->values();
+                $compsNewById = $compsNewP->keyBy('id');
+                $compMap = $this->mapCompetencias($compsOldP, $compsNewP);
+
+                $actsOldP = $oldActsByPeriodo->get($pastPeriodo, collect());
+                $actsNewP = $newActsByPeriodo->get($pastPeriodo, collect());
+
+                foreach ($compMap as $oldCompId => $newCompId) {
+                    $oldActs = $actsOldP->where('competencia_id', $oldCompId)->sortBy('id')->values();
+                    $newActs = $actsNewP->where('competencia_id', $newCompId)->sortBy('id')->values();
+                    $actMap = $this->mapActividades($oldActs, $newActs);
+
+                    foreach ($oldActs as $oldAct) {
+                        $nota = $oldAct->notas->first();
+                        if (! $nota || ! isset($actMap[(int) $oldAct->id])) {
+                            continue;
+                        }
+
+                        $row = [
+                            'estudiante_id' => (int) $usuarioId,
+                            'actividad_id' => (int) $actMap[(int) $oldAct->id],
+                            'valor' => $nota->valor,
+                        ];
+                        if ($nota->observacion !== null) {
+                            $row['observacion'] = $nota->observacion;
+                        }
+
+                        $notasActividadesRows[] = $row;
+                    }
                 }
 
-                $notasCompetencias = NotaFinalCompetencia::where('estudiante_id', $usuarioId)
-                    ->join('competencias', 'competencias.id', '=', 'notas_finales_competencias.competencia_id')
-                    ->where('notas_finales_competencias.materia_id', $materia->id)
-                    ->where('competencias.periodo_id', '<', $periodo)
-                    ->select('notas_finales_competencias.*');
-
-                $notasCompetencias->each(function ($query) use ($newMateriaId, $update, $periodo, $usuarioId) {
-                    if ($update) {
-                        $query->update(['materia_id' => $newMateriaId]);
-                    } else {
-
-                        NotaFinalCompetencia::create([
-                            'estudiante_id' => $usuarioId,
-                            'competencia_id' => $query->competencia_id,
-                            'materia_id' => $newMateriaId,
-                            'periodo_id' => $periodo,
-                            'nota_final' => $query->nota_final,
-                        ]);
+                foreach ($nfcByPeriodo->get($pastPeriodo, collect()) as $nfcOld) {
+                    $targetCompId = $compMap[(int) $nfcOld->competencia_id] ?? null;
+                    if ($targetCompId === null) {
+                        continue;
                     }
-                });
 
-                $notaFinalMateria = NotaFinalMateria::where('estudiante_id', $usuarioId)
-                    ->where('periodo_id', '<', $periodo)
-                    ->where('materia_id', $materia->id)
-                    ->select('notas_finales_materias.*');
+                    $targetComp = $compsNewById->get($targetCompId);
+                    $notaFinalComp = $this->scaleNotaCompetencia(
+                        (float) $nfcOld->nota_final,
+                        (float) $nfcOld->competencia_porcentaje,
+                        $targetComp ? (float) $targetComp->porcentaje : (float) $nfcOld->competencia_porcentaje,
+                    );
 
-                $notaFinalMateria->each(function ($query) use ($newMateriaId, $update, $usuarioId) {
-                    if ($update) {
-                        $query->update(['materia_id' => $newMateriaId]);
-                    } else {
-
-                        NotaFinalMateria::create([
-                            'estudiante_id' => $usuarioId,
-                            'materia_id' => $newMateriaId,
-                            'periodo_id' => $query->periodo_id,
-                            'nota_final' => $query->nota_final,
-                        ]);
-                    }
-                });
-
-                $notaRecuperacion = NotaRecuperacion::where('estudiante_id', $usuarioId)
-                    ->where('periodo_id', '<', $periodo)
-                    ->where('materia_id', $materia->id)
-                    ->select('notas_recuperaciones.*');
-                $notaRecuperacion->each(function ($query) use ($newMateriaId, $usuarioId, $update) {
-                    if ($update) {
-                        $query->update(['materia_id' => $newMateriaId]);
-                    } else {
-                        NotaRecuperacion::create([
-                            'estudiante_id' => $usuarioId,
-                            'materia_id' => $newMateriaId,
-                            'periodo_id' => $query->periodo_id,
-                            'nota_recuperacion' => $query->nota_final,
-                        ]);
-                    }
-                });
-
+                    $competenciasFinalesRows[] = [
+                        'estudiante_id' => (int) $usuarioId,
+                        'materia_id' => (int) $materiaNew->id,
+                        'competencia_id' => (int) $targetCompId,
+                        'nota_final' => $notaFinalComp,
+                    ];
+                }
             }
-            DB::commit();
 
-        } catch (\Exception $e) {
-            DB::rollBack();
-            throw $e;
+            foreach ($nfmPorMateria->get($materia->id, collect()) as $nfmOld) {
+                $materiasFinalesRows[] = [
+                    'estudiante_id' => (int) $usuarioId,
+                    'materia_id' => (int) $materiaNew->id,
+                    'periodo_id' => (int) $nfmOld->periodo_id,
+                    'nota_final' => $nfmOld->nota_final,
+                ];
+            }
+
+            foreach ($recuperacionesPorMateria->get($materia->id, collect()) as $recOld) {
+                $recuperacionesRows[] = [
+                    'estudiante_id' => (int) $usuarioId,
+                    'materia_id' => (int) $materiaNew->id,
+                    'periodo_id' => (int) $recOld->periodo_id,
+                    'nota_final' => $recOld->nota_final,
+                ];
+            }
         }
+
+        DB::transaction(function () use (
+            $notasActividadesRows,
+            $competenciasFinalesRows,
+            $materiasFinalesRows,
+            $recuperacionesRows,
+        ): void {
+            if ($notasActividadesRows !== []) {
+                $this->upsertNotasRaw(NotaFinalService::normalizeNotasBatch($notasActividadesRows));
+            }
+
+            $this->upsertCompetenciasFinales($competenciasFinalesRows);
+            $this->upsertMateriasFinales($materiasFinalesRows);
+            $this->upsertRecuperaciones($recuperacionesRows);
+        });
     }
 
     /**
@@ -311,29 +411,43 @@ class CambiarGradoUsuarioService
 
         $materiasNew->each(function ($materiaNew) use ($periodo, $materiasCurrent, &$notasPromovidas) {
             $materia = $materiasCurrent->firstWhere('materia_id', $materiaNew->materia_id);
-            if ($materia) {
-                $competencias = $materia->competencias->where('periodo_id', $periodo)->sortBy('competencia_id')->values()->toArray();
-                $competenciasNew = $materiaNew->competencias->where('periodo_id', $periodo)->sortBy('competencia_id')->values()->toArray();
-                $sameCompetencias = count($competencias) == count($competenciasNew);
-                if ($sameCompetencias) {
-                    foreach ($competencias as $index => $cOld) {
-                        $cNew = $competenciasNew[$index];
-                        $actividades = $materia->actividades->where('competencia_id', $cOld['id']);
-                        $actividadesNew = $materiaNew->actividades->where('competencia_id', $cNew['id'])->values();
-                        $sameActividades = count($actividades) == count($actividadesNew);
+            if (! $materia) {
+                return;
+            }
 
-                        if ($sameActividades) {
-                            $notas = $actividades->pluck('notas')->values()->flatten()->toArray();
-                            foreach ($notas as $notaIndex => $nota) {
-                                $notasPromovidas[] = [
-                                    'actividad_id' => $actividadesNew[$notaIndex]->id,
-                                    'estudiante_id' => $nota['estudiante_id'],
-                                    'valor' => $nota['valor'],
-                                ];
-                            }
-                        }
+            $competenciasOld = $materia->competencias->where('periodo_id', $periodo)->values();
+            $competenciasNew = $materiaNew->competencias->where('periodo_id', $periodo)->values();
+            if ($competenciasOld->count() !== $competenciasNew->count()) {
+                return;
+            }
+
+            $compMap = $this->mapCompetencias($competenciasOld, $competenciasNew);
+
+            foreach ($compMap as $oldCompId => $newCompId) {
+                $actividadesOld = $materia->actividades->where('competencia_id', $oldCompId)->sortBy('id')->values();
+                $actividadesNew = $materiaNew->actividades->where('competencia_id', $newCompId)->sortBy('id')->values();
+
+                if ($actividadesOld->count() !== $actividadesNew->count()) {
+                    continue;
+                }
+
+                $actMap = $this->mapActividades($actividadesOld, $actividadesNew);
+                foreach ($actividadesOld as $oldAct) {
+                    $nota = $oldAct->notas->first();
+                    if (! $nota || ! isset($actMap[(int) $oldAct->id])) {
+                        continue;
                     }
 
+                    $row = [
+                        'actividad_id' => (int) $actMap[(int) $oldAct->id],
+                        'estudiante_id' => (int) $nota->estudiante_id,
+                        'valor' => $nota->valor,
+                    ];
+                    if ($nota->observacion !== null) {
+                        $row['observacion'] = $nota->observacion;
+                    }
+
+                    $notasPromovidas[] = $row;
                 }
             }
         });
@@ -349,6 +463,335 @@ class CambiarGradoUsuarioService
         });
     }
 
+    /**
+     * Mapea competencias 1 a 1 del grupo/grado origen al destino sin reutilizar destinos:
+     * 1) Mismo ID de competencia.
+     * 2) Mismo nombre normalizado (priorizando igual porcentaje).
+     * 3) Orden posicional por ID (priorizando igual porcentaje).
+     *
+     * @return array<int, int>
+     */
+    private function mapCompetencias(Collection $competenciasOld, Collection $competenciasNew): array
+    {
+        $oldSorted = $competenciasOld->sortBy('id')->values();
+        $newSorted = $competenciasNew->sortBy('id')->values();
+
+        if ($oldSorted->isEmpty() || $newSorted->isEmpty()) {
+            return [];
+        }
+
+        $map = [];
+        $usedNewIds = [];
+        $newById = $newSorted->keyBy('id');
+
+        // Paso 1: coincidencia exacta por ID
+        foreach ($oldSorted as $oldComp) {
+            $oldId = (int) $oldComp->id;
+            if ($newById->has($oldId) && ! isset($usedNewIds[$oldId])) {
+                $map[$oldId] = $oldId;
+                $usedNewIds[$oldId] = true;
+            }
+        }
+
+        // Paso 2: coincidencia por nombre normalizado (preferir mismo porcentaje)
+        foreach ($oldSorted as $oldComp) {
+            $oldId = (int) $oldComp->id;
+            if (isset($map[$oldId])) {
+                continue;
+            }
+
+            $oldLabel = $this->normalizeLabel((string) ($oldComp->nombre ?? ''));
+            if ($oldLabel === '') {
+                continue;
+            }
+
+            $matched = $newSorted->first(function ($newComp) use ($usedNewIds, $oldLabel, $oldComp) {
+                $newId = (int) $newComp->id;
+
+                return ! isset($usedNewIds[$newId])
+                    && $this->normalizeLabel((string) ($newComp->nombre ?? '')) === $oldLabel
+                    && (float) ($newComp->porcentaje ?? 0) === (float) ($oldComp->porcentaje ?? 0);
+            });
+
+            if (! $matched) {
+                $matched = $newSorted->first(function ($newComp) use ($usedNewIds, $oldLabel) {
+                    $newId = (int) $newComp->id;
+
+                    return ! isset($usedNewIds[$newId])
+                        && $this->normalizeLabel((string) ($newComp->nombre ?? '')) === $oldLabel;
+                });
+            }
+
+            if ($matched) {
+                $newId = (int) $matched->id;
+                $map[$oldId] = $newId;
+                $usedNewIds[$newId] = true;
+            }
+        }
+
+        // Paso 3: fallback posicional por orden de ID (preferir mismo porcentaje)
+        foreach ($oldSorted as $oldComp) {
+            $oldId = (int) $oldComp->id;
+            if (isset($map[$oldId])) {
+                continue;
+            }
+
+            $matched = $newSorted->first(function ($newComp) use ($usedNewIds, $oldComp) {
+                $newId = (int) $newComp->id;
+
+                return ! isset($usedNewIds[$newId])
+                    && (float) ($newComp->porcentaje ?? 0) === (float) ($oldComp->porcentaje ?? 0);
+            });
+
+            if (! $matched) {
+                $matched = $newSorted->first(fn ($newComp) => ! isset($usedNewIds[(int) $newComp->id]));
+            }
+
+            if ($matched) {
+                $newId = (int) $matched->id;
+                $map[$oldId] = $newId;
+                $usedNewIds[$newId] = true;
+            }
+        }
+
+        return $map;
+    }
+
+    /**
+     * Mapea actividades 1 a 1 dentro de una pareja de competencias sin sobrescribir destinos repetidos:
+     * 1) Coincidencia exacta de nombre sobre destinos no usados (soporta nombres duplicados 1 a 1).
+     * 2) Coincidencia por nombre normalizado (espacios, mayúsculas, tildes y puntuación final).
+     * 3) Fallback posicional por orden de ID sobre destinos no usados.
+     *
+     * @return array<int, int>
+     */
+    private function mapActividades(Collection $actividadesOld, Collection $actividadesNew): array
+    {
+        $oldSorted = $actividadesOld->sortBy('id')->values();
+        $newSorted = $actividadesNew->sortBy('id')->values();
+
+        if ($oldSorted->isEmpty() || $newSorted->isEmpty()) {
+            return [];
+        }
+
+        $map = [];
+        $usedNewIds = [];
+
+        // Paso 1: coincidencia exacta de nombre sobre actividades destino no asignadas
+        foreach ($oldSorted as $oldAct) {
+            $oldId = (int) $oldAct->id;
+            $matched = $newSorted->first(function ($newAct) use ($usedNewIds, $oldAct) {
+                $newId = (int) $newAct->id;
+
+                return ! isset($usedNewIds[$newId])
+                    && (string) $newAct->nombre === (string) $oldAct->nombre;
+            });
+
+            if ($matched) {
+                $newId = (int) $matched->id;
+                $map[$oldId] = $newId;
+                $usedNewIds[$newId] = true;
+            }
+        }
+
+        // Paso 2: coincidencia por nombre normalizado
+        foreach ($oldSorted as $oldAct) {
+            $oldId = (int) $oldAct->id;
+            if (isset($map[$oldId])) {
+                continue;
+            }
+
+            $oldLabel = $this->normalizeLabel((string) ($oldAct->nombre ?? ''));
+            if ($oldLabel === '') {
+                continue;
+            }
+
+            $matched = $newSorted->first(function ($newAct) use ($usedNewIds, $oldLabel) {
+                $newId = (int) $newAct->id;
+
+                return ! isset($usedNewIds[$newId])
+                    && $this->normalizeLabel((string) ($newAct->nombre ?? '')) === $oldLabel;
+            });
+
+            if ($matched) {
+                $newId = (int) $matched->id;
+                $map[$oldId] = $newId;
+                $usedNewIds[$newId] = true;
+            }
+        }
+
+        // Paso 3: fallback posicional sobre destinos restantes
+        $sameCount = $oldSorted->count() === $newSorted->count();
+        foreach ($oldSorted as $index => $oldAct) {
+            $oldId = (int) $oldAct->id;
+            if (isset($map[$oldId])) {
+                continue;
+            }
+
+            $matched = null;
+            if ($sameCount) {
+                $candidate = $newSorted->get($index);
+                if ($candidate && ! isset($usedNewIds[(int) $candidate->id])) {
+                    $matched = $candidate;
+                }
+            }
+
+            if (! $matched) {
+                $matched = $newSorted->first(fn ($newAct) => ! isset($usedNewIds[(int) $newAct->id]));
+            }
+
+            if ($matched) {
+                $newId = (int) $matched->id;
+                $map[$oldId] = $newId;
+                $usedNewIds[$newId] = true;
+            }
+        }
+
+        return $map;
+    }
+
+    private function normalizeLabel(string $label): string
+    {
+        $ascii = Str::lower(Str::ascii(trim($label)));
+        $collapsed = preg_replace('/\s+/', ' ', $ascii) ?? $ascii;
+
+        return rtrim($collapsed, ' .,:;');
+    }
+
+    private function scaleNotaCompetencia(float $notaFinal, float $oldPorcentaje, float $newPorcentaje): float
+    {
+        if ($oldPorcentaje <= 0.0 || $oldPorcentaje === $newPorcentaje) {
+            return $notaFinal;
+        }
+
+        return round(($notaFinal / $oldPorcentaje) * $newPorcentaje, 2);
+    }
+
+    /**
+     * Persiste únicamente filas en `notas` sin recalcular notas finales (para períodos históricos).
+     *
+     * @param  array<int, array{estudiante_id: int, actividad_id: int, valor: int|float|string, has_observacion?: bool, observacion?: ?string}>  $notasRows
+     */
+    private function upsertNotasRaw(array $notasRows): void
+    {
+        $rowsConObservacion = [];
+        $rowsSinObservacion = [];
+
+        foreach ($notasRows as $row) {
+            if (! empty($row['has_observacion'])) {
+                $rowsConObservacion[] = [
+                    'estudiante_id' => $row['estudiante_id'],
+                    'actividad_id' => $row['actividad_id'],
+                    'valor' => $row['valor'],
+                    'observacion' => $row['observacion'] ?? null,
+                ];
+            } else {
+                $rowsSinObservacion[] = [
+                    'estudiante_id' => $row['estudiante_id'],
+                    'actividad_id' => $row['actividad_id'],
+                    'valor' => $row['valor'],
+                ];
+            }
+        }
+
+        foreach (array_chunk($rowsConObservacion, self::UPSERT_CHUNK_SIZE) as $chunk) {
+            DB::table('notas')->upsert(
+                $chunk,
+                ['estudiante_id', 'actividad_id'],
+                ['valor', 'observacion'],
+            );
+        }
+
+        foreach (array_chunk($rowsSinObservacion, self::UPSERT_CHUNK_SIZE) as $chunk) {
+            DB::table('notas')->upsert(
+                $chunk,
+                ['estudiante_id', 'actividad_id'],
+                ['valor'],
+            );
+        }
+    }
+
+    /**
+     * @param  array<int, array{estudiante_id: int, materia_id: int, competencia_id: int, nota_final: float|int|string}>  $rows
+     */
+    private function upsertCompetenciasFinales(array $rows): void
+    {
+        if ($rows === []) {
+            return;
+        }
+
+        $dedup = [];
+        foreach ($rows as $row) {
+            $key = "{$row['estudiante_id']}:{$row['materia_id']}:{$row['competencia_id']}";
+            $dedup[$key] = $row;
+        }
+
+        $sorted = array_values($dedup);
+        usort($sorted, static function (array $a, array $b): int {
+            return ($a['estudiante_id'] <=> $b['estudiante_id'])
+                ?: ($a['materia_id'] <=> $b['materia_id'])
+                ?: ($a['competencia_id'] <=> $b['competencia_id']);
+        });
+
+        foreach (array_chunk($sorted, self::UPSERT_CHUNK_SIZE) as $chunk) {
+            DB::table('notas_finales_competencias')->upsert(
+                $chunk,
+                ['estudiante_id', 'materia_id', 'competencia_id'],
+                ['nota_final'],
+            );
+        }
+    }
+
+    /**
+     * @param  array<int, array{estudiante_id: int, materia_id: int, periodo_id: int, nota_final: float|int|string}>  $rows
+     */
+    private function upsertMateriasFinales(array $rows): void
+    {
+        if ($rows === []) {
+            return;
+        }
+
+        $dedup = [];
+        foreach ($rows as $row) {
+            $key = "{$row['estudiante_id']}:{$row['materia_id']}:{$row['periodo_id']}";
+            $dedup[$key] = $row;
+        }
+
+        $sorted = array_values($dedup);
+        usort($sorted, static function (array $a, array $b): int {
+            return ($a['estudiante_id'] <=> $b['estudiante_id'])
+                ?: ($a['materia_id'] <=> $b['materia_id'])
+                ?: ($a['periodo_id'] <=> $b['periodo_id']);
+        });
+
+        foreach (array_chunk($sorted, self::UPSERT_CHUNK_SIZE) as $chunk) {
+            DB::table('notas_finales_materias')->upsert(
+                $chunk,
+                ['estudiante_id', 'materia_id', 'periodo_id'],
+                ['nota_final'],
+            );
+        }
+    }
+
+    /**
+     * @param  array<int, array{estudiante_id: int, materia_id: int, periodo_id: int, nota_final: float|int|string}>  $rows
+     */
+    private function upsertRecuperaciones(array $rows): void
+    {
+        foreach ($rows as $row) {
+            NotaRecuperacion::updateOrCreate(
+                [
+                    'estudiante_id' => $row['estudiante_id'],
+                    'materia_id' => $row['materia_id'],
+                    'periodo_id' => $row['periodo_id'],
+                ],
+                [
+                    'nota_final' => $row['nota_final'],
+                ],
+            );
+        }
+    }
+
     private function changeGrade($usuarioId, $nuevoGrado, $nuevoCurso)
     {
         UsuarioGrado::where('usuario_id', $usuarioId)->update([
@@ -356,77 +799,4 @@ class CambiarGradoUsuarioService
             'grupo_id' => $nuevoCurso,
         ]);
     }
-
-    /* public function cambiarGradoUsuario($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso, $periodo)
-     {
-         $isTheSameGrade = $gradoActual == $nuevoGrado;
-         $materiasNewGrade = Materia::where('grado_id', $nuevoGrado)->where('grupo_id', $nuevoCurso)->get();
-
-         $notasMateria = NotaFinalMateria::select('notas_finales_materias.nota_final', 'notas_finales_materias.materia_id', 'materias.materia_id as materia_id_base')
-         ->where('estudiante_id', $usuarioId)
-         ->where('periodo_id', $periodo)
-         ->join('materias', 'materias.id', '=', 'notas_finales_materias.materia_id')
-         ->get();
-
-         if ($isTheSameGrade) {
-             foreach($notasMateria as $nota){
-                 $newMateria = $materiasNewGrade->firstWhere('materia_id', $nota->materia_id_base);
-
-                 $actividades = Actividad::where('materia_id', $newMateria->id)->get();
-                 if(!$actividades->isEmpty()){
-                     $newNotas = [];
-                     foreach($actividades as $actividad){
-                         $newNotas[]=[
-                             'estudiante'=>$usuarioId,
-                             'actividad_id'=>$actividad->id,
-                             'valor'=>$nota->nota_final,
-                             'materiaOld'=>$nota->materia_id,
-                             'materiaNew'=>$newMateria->id,
-                             'periodo'=>$periodo,
-                         ];
-
-                         DB::beginTransaction();
-                         try {
-                             $this->updateNotas($usuarioId, $actividad->id, $nota->nota_final);
-                             $this->updateGradoUsuario($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso);
-                             $this->updateNotasFinalesMateria($usuarioId, $newMateria->id, $nota->nota_final, $periodo);
-                             DB::commit();
-                         } catch (\Exception $e) {
-                             DB::rollBack();
-                             throw $e;
-                         }
-                     }
-                 }
-             }
-         }
-     }
-
-     private function updateNotas($usuarioId, $actividadId, $valor)
-     {
-         Nota::updateOrCreate([
-             'estudiante_id' => $usuarioId,
-             'actividad_id' => $actividadId,
-         ], [
-             'valor' => $valor,
-         ]);
-     }
-
-     private function updateNotasFinalesMateria($usuarioId, $materiaId, $valor, $periodo)
-     {
-         NotaFinalMateria::updateOrCreate([
-             'estudiante_id' => $usuarioId,
-             'materia_id' => $materiaId,
-             'periodo_id' => $periodo,
-         ], [
-             'nota_final' => $valor,
-         ]);
-     }
-
-     private function updateGradoUsuario($usuarioId, $gradoActual, $cursoActual, $nuevoGrado, $nuevoCurso)
-     {
-         UsuarioGrado::where('usuario_id', $usuarioId)->update([
-             'grado_id' => $nuevoGrado,
-             'grupo_id' => $nuevoCurso,
-         ]);
-     }*/
 }
