@@ -59,6 +59,7 @@ class ActividadesForm extends Component
         } elseif ($competencia) {
             $materiaModel = Materia::findOrFail($materia);
             Gate::authorize('create', [Actividad::class, $materiaModel]);
+            $this->assertCompetenciaLinkedToMaterias((int) $competencia, (int) $periodo, [(int) $materiaModel->id]);
             $this->materia = $materiaModel->id;
             $this->periodo = $periodo;
             $this->competencia = $competencia;
@@ -79,8 +80,12 @@ class ActividadesForm extends Component
             'tipoSelected' => 'required',
         ];
 
+        if (! $this->actividadId) {
+            $rules['competencia'] = 'required|integer|min:1';
+        }
+
         if ($this->actividadesForAllCheck && ! $this->actividadId) {
-            $rules['materiasSelected'] = 'required|array|min:1';
+            $rules['materiasSelected'] = 'required|array|min:1|max:200';
             $rules['materiasSelected.*'] = 'integer|min:1';
         }
 
@@ -199,7 +204,14 @@ class ActividadesForm extends Component
 
     public function previousPage()
     {
-        return $this->redirect("/actividades/{$this->materia}/{$this->periodo}/{$this->competencia}", navigate: true);
+        return $this->redirect(
+            route('actividades', [
+                'materia' => (int) $this->materia,
+                'periodo' => (int) $this->periodo,
+                'competencia' => (int) $this->competencia,
+            ]),
+            navigate: true
+        );
     }
 
     public function render()
@@ -232,6 +244,31 @@ class ActividadesForm extends Component
             Gate::authorize('create', [Actividad::class, $materia]);
         }
 
-        return [$targetIds, null];
+        $this->assertCompetenciaLinkedToMaterias((int) $this->competencia, (int) $this->periodo, $targetIds);
+
+        return [$targetIds, (int) $this->competencia];
+    }
+
+    /**
+     * @param  array<int, int>  $materiaIds
+     */
+    private function assertCompetenciaLinkedToMaterias(int $competenciaId, int $periodoId, array $materiaIds): void
+    {
+        $competenciaExistsForPeriodo = Competencia::where('id', $competenciaId)
+            ->where('periodo_id', $periodoId)
+            ->exists();
+
+        if (! $competenciaExistsForPeriodo) {
+            abort(403, 'La competencia no corresponde al periodo indicado.');
+        }
+
+        $linkedCount = MateriaHasCompetencia::where('competencia_id', $competenciaId)
+            ->whereIn('materia_id', $materiaIds)
+            ->distinct()
+            ->count('materia_id');
+
+        if ($linkedCount !== count($materiaIds)) {
+            abort(403, 'La competencia no está asociada a todas las materias seleccionadas.');
+        }
     }
 }

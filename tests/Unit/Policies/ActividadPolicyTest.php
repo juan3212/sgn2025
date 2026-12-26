@@ -288,7 +288,7 @@ test('ActividadPolicy se descubre automaticamente y aplica reglas por rol, permi
         ->and(Gate::forUser($fx['profesorA'])->allows('update', $fx['actividadB1']))->toBeFalse()
         ->and(Gate::forUser($fx['profesorA'])->allows('delete', $fx['actividadB1']))->toBeFalse();
 
-    // Profesor sin permiso administrar actividades (cuando el permiso existe en BD) es denegado
+    // Rol profesor real sin permiso administrar actividades (fail-closed incluso si se revoca el permiso)
     $profesorSinPermiso = Usuario::create([
         'nombre' => 'Revocado',
         'apellido' => 'Docente',
@@ -296,7 +296,6 @@ test('ActividadPolicy se descubre automaticamente y aplica reglas por rol, permi
         'correo' => 'act_revocado@example.test',
         'password_hash' => 'secret',
     ]);
-    $profesorSinPermiso->assignRole('profesor-sin-permiso');
     $materiaRevocado = Materia::create([
         'materia_id' => $fx['materiaA1']->materia_id,
         'grado_id' => $fx['materiaA1']->grado_id,
@@ -304,7 +303,14 @@ test('ActividadPolicy se descubre automaticamente y aplica reglas por rol, permi
         'intensidad_horaria' => 2,
         'profesor_id' => $profesorSinPermiso->id,
     ]);
-    expect(Gate::forUser($profesorSinPermiso)->allows('create', [Actividad::class, $materiaRevocado]))->toBeFalse();
+    $profesorRole = Role::findByName('profesor', 'web');
+    $profesorRole->revokePermissionTo('administrar actividades');
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+    $profesorSinPermiso->assignRole('profesor');
+    expect(Gate::forUser($profesorSinPermiso)->allows('create', [Actividad::class, $materiaRevocado]))->toBeFalse()
+        ->and(Gate::forUser($profesorSinPermiso)->allows('deleteAny', [Actividad::class, $materiaRevocado]))->toBeFalse();
+    $profesorRole->givePermissionTo('administrar actividades');
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
 
     // Estudiante puede ver solo actividades de su grado/grupo y nunca crear/editar/eliminar
     expect(Gate::forUser($fx['estudiante'])->allows('viewAny', [Actividad::class, $fx['materiaA1']]))->toBeTrue()
@@ -438,12 +444,12 @@ test('rutas heredadas generic-delete y bulk-delete mantienen compatibilidad y ap
 
     $this->withoutMiddleware(SetDatabaseConnection::class);
 
-    // Estudiante y padre -> 403
+    // Estudiante y padre -> 403 incluso con id/ids malformados (autorizacion antes que validacion de entrada)
     $this->actingAs($fx['estudiante'])
         ->postJson(route('generic-delete'), [
             'controller' => 'Actividades',
-            'functionName' => 'delete',
-            'id' => $fx['actividadA1']->id,
+            'functionName' => 'funcionInvalida',
+            'id' => ['no-escalar'],
         ])
         ->assertForbidden();
 
@@ -451,7 +457,7 @@ test('rutas heredadas generic-delete y bulk-delete mantienen compatibilidad y ap
         ->postJson(route('bulk-delete'), [
             'model' => 'Actividad',
             'functionName' => 'bulkDelete',
-            'ids' => [$fx['actividadA1']->id],
+            'ids' => [],
         ])
         ->assertForbidden();
 
@@ -737,6 +743,109 @@ test('ActividadesForm bloquea propiedades Locked, metodos internos y materias aj
         ->call('submit')
         ->assertForbidden();
     expect(Actividad::count())->toBe($countBefore);
+
+    // Competencia ajena o de otro periodo: bloqueada tanto en mount() como al manipular competencia en submit()
+    $otroPeriodoId = DB::table('periodos')->insertGetId([
+        'periodo' => 'Periodo 2',
+        'fecha_inicio' => now()->addDays(20)->toDateString(),
+        'fecha_fin' => now()->addDays(40)->toDateString(),
+    ]);
+    $competenciaOtroPeriodoId = DB::table('competencias')->insertGetId([
+        'nombre' => 'Competencia Periodo 2',
+        'descripcion' => 'Otro periodo',
+        'porcentaje' => 50,
+        'periodo_id' => $otroPeriodoId,
+        'profesor_id' => $fx['profesorA']->id,
+    ]);
+    DB::table('materia_has_competencia')->insert([
+        'materia_id' => $fx['materiaA1']->id,
+        'competencia_id' => $competenciaOtroPeriodoId,
+    ]);
+    $competenciaAjenaId = DB::table('competencias')->insertGetId([
+        'nombre' => 'Competencia Solo Profesor B',
+        'descripcion' => 'No ligada a materiaA1',
+        'porcentaje' => 50,
+        'periodo_id' => $fx['periodoId'],
+        'profesor_id' => $fx['profesorB']->id,
+    ]);
+    DB::table('materia_has_competencia')->insert([
+        'materia_id' => $fx['materiaB1']->id,
+        'competencia_id' => $competenciaAjenaId,
+    ]);
+
+    Livewire::test(ActividadesForm::class, [
+        'materia' => $fx['materiaA1']->id,
+        'periodo' => $fx['periodoId'],
+        'competencia' => $competenciaOtroPeriodoId,
+    ])->assertForbidden();
+
+    Livewire::test(ActividadesForm::class, [
+        'materia' => $fx['materiaA1']->id,
+        'periodo' => $fx['periodoId'],
+        'competencia' => $competenciaAjenaId,
+    ])->assertForbidden();
+
+    $countBeforeComp = Actividad::count();
+    Livewire::test(ActividadesForm::class, [
+        'materia' => $fx['materiaA1']->id,
+        'periodo' => $fx['periodoId'],
+        'competencia' => $fx['competenciaCompartidaId'],
+    ])
+        ->set('competencia', $competenciaAjenaId)
+        ->set('nombre', 'Actividad Competencia Ajena')
+        ->set('descripcion', 'Inyeccion')
+        ->set('tipoSelected', $fx['tipoNotaId'])
+        ->call('submit')
+        ->assertForbidden();
+
+    Livewire::test(ActividadesForm::class, [
+        'materia' => $fx['materiaA1']->id,
+        'periodo' => $fx['periodoId'],
+        'competencia' => $fx['competenciaCompartidaId'],
+    ])
+        ->set('competencia', $competenciaOtroPeriodoId)
+        ->set('nombre', 'Actividad Otro Periodo')
+        ->set('descripcion', 'Inyeccion')
+        ->set('tipoSelected', $fx['tipoNotaId'])
+        ->call('submit')
+        ->assertForbidden();
+    expect(Actividad::count())->toBe($countBeforeComp);
+
+    // Materia propia sin enlace a la competencia en materia_has_competencia -> 403 en creacion masiva
+    $materiaSinCompetencia = Materia::create([
+        'materia_id' => $fx['materiaA2']->materia_id,
+        'grado_id' => $fx['materiaA2']->grado_id,
+        'grupo_id' => $fx['materiaA1']->grupo_id,
+        'intensidad_horaria' => 2,
+        'profesor_id' => $fx['profesorA']->id,
+    ]);
+    Livewire::test(ActividadesForm::class, [
+        'materia' => $fx['materiaA1']->id,
+        'periodo' => $fx['periodoId'],
+        'competencia' => $fx['competenciaCompartidaId'],
+    ])
+        ->set('nombre', 'Actividad Materia Sin Competencia')
+        ->set('descripcion', 'No enlazada')
+        ->set('tipoSelected', $fx['tipoNotaId'])
+        ->set('actividadesForAllCheck', true)
+        ->set('materiasSelected', [$fx['materiaA1']->id, $materiaSinCompetencia->id])
+        ->call('submit')
+        ->assertForbidden();
+    expect(Actividad::count())->toBe($countBeforeComp);
+
+    // Intentar activar actividadesForAllCheck y enviar materiasSelected durante edicion no crea duplicados ni altera competencia
+    $countBeforeEdit = Actividad::count();
+    Livewire::test(ActividadesForm::class, ['id' => $fx['actividadA1']->id])
+        ->set('actividadesForAllCheck', true)
+        ->assertSet('actividadesForAllCheck', false)
+        ->set('materiasSelected', [$fx['materiaA1']->id, $fx['materiaA2']->id])
+        ->set('competencia', $competenciaAjenaId)
+        ->set('nombre', 'Taller A1 Editado Seguro')
+        ->call('submit')
+        ->assertHasNoErrors();
+    expect(Actividad::count())->toBe($countBeforeEdit)
+        ->and($fx['actividadA1']->fresh()->nombre)->toBe('Taller A1 Editado Seguro')
+        ->and((int) $fx['actividadA1']->fresh()->competencia_id)->toBe($fx['competenciaCompartidaId']);
 
     // Propietario puede actualizar su propia actividad y crear en sus propias materias
     Livewire::test(ActividadesForm::class, ['id' => $fx['actividadA1']->id])

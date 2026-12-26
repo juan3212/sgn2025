@@ -585,7 +585,7 @@ test('dashboard redirige roles sin permisos de materias, materias/data es fail-c
     expect(collect($adminMayusData)->pluck('id')->all())
         ->toEqualCanonicalizing([$fx['materiaA1']->id, $fx['materiaA2']->id, $fx['materiaB1']->id]);
 
-    // Vista detalle GET /materia/{materia} verifica MateriaPolicy::view
+    // Vista detalle GET /materia/{materia} y GET /competenciasMateria verifican MateriaPolicy::view
     $this->actingAs($fx['profesorA'])->get(route('materia', $fx['materiaA1']->id))->assertOk();
     $this->actingAs($fx['profesorA'])->get(route('materia', $fx['materiaB1']->id))->assertForbidden();
     $this->actingAs($fx['estudiante'])->get(route('materia', $fx['materiaA1']->id))->assertOk();
@@ -593,6 +593,14 @@ test('dashboard redirige roles sin permisos de materias, materias/data es fail-c
     $this->actingAs($fx['padre'])->get(route('materia', $fx['materiaA1']->id))->assertForbidden();
     $this->actingAs($fx['admin'])->get(route('materia', $fx['materiaB1']->id))->assertOk();
     $this->actingAs($fx['admin'])->get(route('materia', 999999))->assertNotFound();
+
+    $this->actingAs($fx['profesorA'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaA1']->id, 'periodo' => 1]))->assertOk();
+    $this->actingAs($fx['profesorA'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaB1']->id, 'periodo' => 1]))->assertForbidden();
+    $this->actingAs($fx['estudiante'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaA1']->id, 'periodo' => 1]))->assertOk();
+    $this->actingAs($fx['estudiante'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaB1']->id, 'periodo' => 1]))->assertForbidden();
+    $this->actingAs($fx['padre'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaA1']->id, 'periodo' => 1]))->assertForbidden();
+    $this->actingAs($fx['admin'])->getJson(route('competenciasMateria', ['materia' => $fx['materiaB1']->id, 'periodo' => 1]))->assertOk();
+    $this->actingAs($fx['admin'])->getJson(route('competenciasMateria', ['materia' => 999999, 'periodo' => 1]))->assertNotFound();
 
     // create-materia y edit/materias/{materia}
     $this->actingAs($fx['admin'])->get(route('create-materia'))->assertOk();

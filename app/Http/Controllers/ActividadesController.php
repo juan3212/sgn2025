@@ -79,7 +79,7 @@ class ActividadesController extends Controller
         Gate::authorize('viewAny', [Actividad::class, $materiaModel]);
         $this->getUserData();
 
-        $query = Actividad::with(['tipoNota', 'materia'])
+        $query = Actividad::with('tipoNota')
             ->where('materia_id', $materiaModel->id)
             ->where('competencia_id', $competencia);
 
@@ -87,8 +87,8 @@ class ActividadesController extends Controller
         $canDeleteActividad = static function (Actividad $actividad) use (&$deleteAllowedCache, $materiaModel): bool {
             $id = (int) $actividad->id;
             if (! array_key_exists($id, $deleteAllowedCache)) {
-                $actividad->setRelation('materia', $materiaModel);
-                $deleteAllowedCache[$id] = Gate::allows('delete', $actividad);
+                $actividadConMateria = (clone $actividad)->setRelation('materia', $materiaModel);
+                $deleteAllowedCache[$id] = Gate::allows('delete', $actividadConMateria);
             }
 
             return $deleteAllowedCache[$id];
@@ -103,10 +103,10 @@ class ActividadesController extends Controller
                 return '<input type="checkbox" class="select-checkbox form-checkbox h-5 w-5 text-blue-600" data-id="'.$actividad->id.'">';
             })
             ->addColumn('action', function ($actividad) use ($canDeleteActividad, $materiaModel) {
-                $actividad->setRelation('materia', $materiaModel);
+                $actividadConMateria = (clone $actividad)->setRelation('materia', $materiaModel);
                 $buttons = '';
 
-                if (Gate::allows('update', $actividad)) {
+                if (Gate::allows('update', $actividadConMateria)) {
                     $buttons .= '<a href="/edit/actividades/'.$actividad->id.'" class="btn btn-primary btn-xs">Editar</a>';
                 }
 

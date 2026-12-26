@@ -186,6 +186,14 @@ function seedNotasPeriodoFixture(): void
         ['id' => 2, 'name' => 'estudiante', 'guard_name' => 'web'],
     ]);
 
+    DB::table('permissions')->insert([
+        ['id' => 1, 'name' => 'administrar actividades', 'guard_name' => 'web'],
+    ]);
+
+    DB::table('role_has_permissions')->insert([
+        ['permission_id' => 1, 'role_id' => 1],
+    ]);
+
     DB::table('periodos')->insert([
         ['id' => 1, 'periodo' => 'Periodo 1'],
         ['id' => 2, 'periodo' => 'Periodo 2'],

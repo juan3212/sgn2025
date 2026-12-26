@@ -74,6 +74,7 @@ Route::get("actividades/{materia}/{periodo}/{competencia}", [
     App\Http\Controllers\ActividadesController::class,
     "render",
 ])
+    ->whereNumber(["materia", "periodo", "competencia"])
     ->middleware(["auth"])
     ->name("actividades");
 
@@ -306,7 +307,7 @@ Route::get("create-actividad/{materia}/{periodo}/{competencia}", [
     App\Http\Controllers\ActividadesController::class,
     "create",
 ])
-    ->whereNumber("materia")
+    ->whereNumber(["materia", "periodo", "competencia"])
     ->middleware(["auth"])
     ->can("create", [App\Models\Actividad::class, "materia"])
     ->name("create-actividad");
@@ -392,6 +393,7 @@ Route::get("tabla-prueba/{materia}/{periodo}/{competencia}", [
     App\Http\Controllers\ActividadesController::class,
     "data",
 ])
+    ->whereNumber(["materia", "periodo", "competencia"])
     ->middleware(["auth"])
     ->name("tabla-prueba");
 

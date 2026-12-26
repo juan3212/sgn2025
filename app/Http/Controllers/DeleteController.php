@@ -10,7 +10,6 @@ use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Validation\ValidationException;
 
 class DeleteController extends Controller
 {
@@ -18,14 +17,9 @@ class DeleteController extends Controller
     {
         $request->validate([
             'controller' => 'required|string|regex:/^[A-Za-z0-9]+$/',  // Solo permite caracteres alfanuméricos
-            'functionName' => 'required|string|regex:/^[A-Za-z0-9]+$/',
-            'id' => 'required',
         ]);
 
         $controllerName = $request->controller;
-        $functionName = $request->functionName;
-        $id = $request->id;
-        $isService = $request->isService;
 
         // Lista blanca de controladores permitidos para mayor seguridad
         $allowedControllers = [
@@ -36,6 +30,25 @@ class DeleteController extends Controller
         if (! in_array($controllerName, $allowedControllers)) {
             return response()->json(['error' => 'Controlador no autorizado'], 403);
         }
+
+        try {
+            $this->authorizeLegacyController($controllerName);
+        } catch (AuthorizationException $e) {
+            return response()->json(['error' => 'No autorizado para eliminar este recurso'], 403);
+        }
+
+        $request->validate([
+            'functionName' => 'required|string|regex:/^[A-Za-z0-9]+$/',
+            'id' => in_array($controllerName, ['Materias', 'Actividades'], true)
+                ? 'required|integer|min:1'
+                : 'required',
+        ]);
+
+        $functionName = $request->functionName;
+        $id = in_array($controllerName, ['Materias', 'Actividades'], true)
+            ? (int) $request->id
+            : $request->id;
+        $isService = $request->isService;
 
         // Lista blanca de funciones de eliminación permitidas
         $allowedFunctions = [
@@ -50,13 +63,6 @@ class DeleteController extends Controller
             return response()->json(['error' => 'Función no autorizada'], 403);
         }
 
-        if (in_array($controllerName, ['Materias', 'Actividades'], true)) {
-            $request->validate([
-                'id' => 'required|integer|min:1',
-            ]);
-            $id = (int) $id;
-        }
-
         if ($isService) {
             $controllerClass = 'App\\Services\\'.$controllerName.'Service';
         } else {
@@ -64,8 +70,6 @@ class DeleteController extends Controller
         }
 
         try {
-            $this->authorizeLegacyController($controllerName);
-
             if (! class_exists($controllerClass)) {
                 return response()->json(['error' => 'Controlador no encontrado'], 404);
             }
@@ -104,13 +108,8 @@ class DeleteController extends Controller
     {
         $request->validate([
             'model' => 'required|string|regex:/^[A-Za-z0-9]+$/',
-            'functionName' => 'required|string|regex:/^[A-Za-z0-9]+$/',
-            'ids' => 'required|array',
-            'ids.*' => 'integer|min:1',
         ]);
         $modelName = $request->model;
-        $functionName = $request->functionName;
-        $ids = $request->ids;
 
         $allowedModels = ['Materia', 'Usuario', 'Competencia', 'Grado', 'Actividad', 'CompetenciaService'];
 
@@ -118,13 +117,24 @@ class DeleteController extends Controller
             return response()->json(['error' => 'Modelo no autorizado'], 403);
         }
 
+        try {
+            $this->authorizeLegacyModel($modelName);
+        } catch (AuthorizationException $e) {
+            return response()->json(['error' => 'No autorizado para eliminar estos elementos'], 403);
+        }
+
+        $request->validate([
+            'functionName' => 'required|string|regex:/^[A-Za-z0-9]+$/',
+            'ids' => 'required|array',
+            'ids.*' => 'integer|min:1',
+        ]);
+        $ids = $request->ids;
+
         if ($modelName === 'Materia') {
             try {
                 return app()->make(MateriasController::class)->bulkDestroy($request);
             } catch (AuthorizationException $e) {
                 return response()->json(['error' => 'No autorizado para eliminar estos elementos'], 403);
-            } catch (ValidationException $e) {
-                throw $e;
             }
         }
 
@@ -133,14 +143,10 @@ class DeleteController extends Controller
                 return app()->make(ActividadesController::class)->bulkDestroy($request);
             } catch (AuthorizationException $e) {
                 return response()->json(['error' => 'No autorizado para eliminar estos elementos'], 403);
-            } catch (ValidationException $e) {
-                throw $e;
             }
         }
 
         try {
-            Gate::authorize('deleteAny', Materia::class);
-
             $modelClass = 'App\\Models\\'.$modelName;
 
             if (! class_exists($modelClass)) {
@@ -170,6 +176,17 @@ class DeleteController extends Controller
     private function authorizeLegacyController(string $controllerName): void
     {
         if ($controllerName === 'Actividades') {
+            Gate::authorize('deleteAny', Actividad::class);
+
+            return;
+        }
+
+        Gate::authorize('deleteAny', Materia::class);
+    }
+
+    private function authorizeLegacyModel(string $modelName): void
+    {
+        if ($modelName === 'Actividad') {
             Gate::authorize('deleteAny', Actividad::class);
 
             return;

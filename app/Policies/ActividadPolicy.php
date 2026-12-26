@@ -112,21 +112,7 @@ class ActividadPolicy
 
     private function canManageActividades(Usuario $user): bool
     {
-        if ($user->can('administrar actividades')) {
-            return true;
-        }
-
-        // Compatibilidad con fixtures mínimos donde el permiso no está sembrado en la tabla permissions.
-        if (! $user->hasRole('profesor')) {
-            return false;
-        }
-
-        $permissionsTable = config('permission.table_names.permissions', 'permissions');
-
-        return ! $user->getConnection()
-            ->table($permissionsTable)
-            ->where('name', 'administrar actividades')
-            ->exists();
+        return $user->can('administrar actividades');
     }
 
     private function canViewActividades(Usuario $user): bool
@@ -144,7 +130,7 @@ class ActividadPolicy
             return null;
         }
 
-        return Materia::find($actividad->materia_id);
+        return $actividad->materia()->first();
     }
 
     private function ownsMateria(Usuario $user, Materia $materia): bool
