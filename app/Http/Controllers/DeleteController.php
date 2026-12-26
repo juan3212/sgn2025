@@ -43,16 +43,9 @@ class DeleteController extends Controller
 
         $request->validate([
             'functionName' => 'required|string|regex:/^[A-Za-z0-9]+$/',
-            'id' => in_array($controllerName, ['Materias', 'Actividades', 'Competencias', 'Usuarios', 'RolesyPermisos'], true)
-                ? 'required|integer|min:1'
-                : 'required',
         ]);
 
         $functionName = $request->functionName;
-        $id = in_array($controllerName, ['Materias', 'Actividades', 'Competencias', 'Usuarios', 'RolesyPermisos'], true)
-            ? (int) $request->id
-            : $request->id;
-        $isService = $request->isService;
 
         // Lista blanca de funciones de eliminación permitidas
         $allowedFunctions = [
@@ -67,6 +60,29 @@ class DeleteController extends Controller
             return response()->json(['error' => 'Función no autorizada'], 403);
         }
 
+        if ($controllerName === 'RolesyPermisos') {
+            try {
+                if ($functionName === 'deleteRole') {
+                    Gate::authorize('deleteAny', Role::class);
+                } elseif ($functionName === 'deletePermission') {
+                    Gate::authorize('deleteAny', Permission::class);
+                }
+            } catch (AuthorizationException $e) {
+                return response()->json(['error' => 'No autorizado para eliminar este recurso'], 403);
+            }
+        }
+
+        $request->validate([
+            'id' => in_array($controllerName, ['Materias', 'Actividades', 'Competencias', 'Usuarios', 'RolesyPermisos'], true)
+                ? 'required|integer|min:1'
+                : 'required',
+        ]);
+
+        $id = in_array($controllerName, ['Materias', 'Actividades', 'Competencias', 'Usuarios', 'RolesyPermisos'], true)
+            ? (int) $request->id
+            : $request->id;
+        $isService = $request->isService;
+
         if ($isService) {
             $controllerClass = 'App\\Services\\'.$controllerName.'Service';
         } else {
@@ -74,14 +90,6 @@ class DeleteController extends Controller
         }
 
         try {
-            if ($controllerName === 'RolesyPermisos') {
-                if ($functionName === 'deleteRole') {
-                    Gate::authorize('deleteAny', Role::class);
-                } elseif ($functionName === 'deletePermission') {
-                    Gate::authorize('deleteAny', Permission::class);
-                }
-            }
-
             if (! class_exists($controllerClass)) {
                 return response()->json(['error' => 'Controlador no encontrado'], 404);
             }

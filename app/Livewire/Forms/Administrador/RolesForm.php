@@ -2,10 +2,14 @@
 
 namespace App\Livewire\Forms\Administrador;
 
+use App\Models\Usuario;
+use App\Policies\RolePolicy;
 use App\Services\RolesyPermisosService;
 use Illuminate\Auth\Access\AuthorizationException;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Livewire\Attributes\Locked;
 use Livewire\Component;
@@ -25,6 +29,8 @@ class RolesForm extends Component
 
     public function mount($role = null)
     {
+        $guardName = 'web';
+
         if ($role !== null) {
             $roleModel = Role::with('permissions')->findOrFail((int) $role);
             Gate::authorize('update', $roleModel);
@@ -33,26 +39,37 @@ class RolesForm extends Component
             $this->permissionSelected = $roleModel->permissions
                 ->pluck('name')
                 ->toArray();
+            $guardName = $roleModel->guard_name ?: 'web';
         } else {
             Gate::authorize('create', Role::class);
         }
 
-        $this->permissions = Permission::all();
+        $actor = Auth::user();
+        $this->permissions = Permission::where('guard_name', $guardName)
+            ->get()
+            ->filter(static fn (Permission $permission): bool => $actor instanceof Usuario
+                && RolePolicy::canAssignPermissions($actor, [$permission->name]))
+            ->values();
     }
 
     public function save()
     {
         if ($this->role) {
-            $roleModel = Role::findOrFail($this->role->id);
+            $roleModel = Role::with('permissions')->findOrFail($this->role->id);
             Gate::authorize('update', $roleModel);
+            $guardName = $roleModel->guard_name ?: 'web';
         } else {
             Gate::authorize('create', Role::class);
+            $guardName = 'web';
         }
 
         $this->validate([
             'name' => 'required|string|max:255',
             'permissionSelected' => 'required|array|min:1|max:200',
-            'permissionSelected.*' => 'string|exists:permissions,name',
+            'permissionSelected.*' => [
+                'string',
+                Rule::exists('permissions', 'name')->where('guard_name', $guardName),
+            ],
         ]);
 
         $rolesyPermisosService = app(RolesyPermisosService::class);
@@ -61,15 +78,27 @@ class RolesForm extends Component
             $payload = [
                 'name' => $this->name,
                 'permissions' => $this->permissionSelected,
+                'guard_name' => $guardName,
             ];
 
             if ($this->role) {
                 $payload['role_id'] = $this->role->id;
                 $payload['role'] = $this->role->name;
-                $rolesyPermisosService->updateRole($payload);
+                $response = $rolesyPermisosService->updateRole($payload);
+            } else {
+                $response = $rolesyPermisosService->createRoles($payload);
+            }
+
+            $responseData = $response->getData(true);
+            if (! ($responseData['success'] ?? false)) {
+                session()->flash('error', 'Error al guardar el rol.');
+
+                return;
+            }
+
+            if ($this->role) {
                 $this->role = Role::with('permissions')->findOrFail($this->role->id);
             } else {
-                $rolesyPermisosService->createRoles($payload);
                 $this->reset('name', 'permissionSelected');
             }
 

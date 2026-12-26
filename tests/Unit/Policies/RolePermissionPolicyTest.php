@@ -43,15 +43,17 @@ function seedRolePermissionFixtures(): array
 {
     $permAdminRoles = Permission::create(['name' => 'administrar roles', 'guard_name' => 'web']);
     $permAdminPermisos = Permission::create(['name' => 'administrar permisos', 'guard_name' => 'web']);
+    $permAdminGeneral = Permission::create(['name' => 'administracion general', 'guard_name' => 'web']);
     $permAdminMaterias = Permission::create(['name' => 'administrar materias', 'guard_name' => 'web']);
     $permExtra1 = Permission::create(['name' => 'permiso-extra-1', 'guard_name' => 'web']);
     $permExtra2 = Permission::create(['name' => 'permiso-extra-2', 'guard_name' => 'web']);
+    $permApi = Permission::create(['name' => 'permiso-solo-api', 'guard_name' => 'api']);
 
     $superAdminRole = Role::create(['name' => 'Super-Admin', 'guard_name' => 'web']);
     $adminRole = Role::create(['name' => 'administrador', 'guard_name' => 'web']);
 
     $gestorRolesRole = Role::create(['name' => 'gestor-roles', 'guard_name' => 'web']);
-    $gestorRolesRole->givePermissionTo($permAdminRoles);
+    $gestorRolesRole->givePermissionTo([$permAdminRoles, $permAdminMaterias, $permExtra1]);
 
     $soloPermisosRole = Role::create(['name' => 'solo-permisos', 'guard_name' => 'web']);
     $soloPermisosRole->givePermissionTo($permAdminPermisos);
@@ -118,13 +120,16 @@ function seedRolePermissionFixtures(): array
         'profesor',
         'superAdminRole',
         'adminRole',
+        'gestorRolesRole',
         'rolCustom1',
         'rolCustom2',
         'permAdminRoles',
         'permAdminPermisos',
+        'permAdminGeneral',
         'permAdminMaterias',
         'permExtra1',
         'permExtra2',
+        'permApi',
     );
 }
 
@@ -155,6 +160,18 @@ test('RolePolicy y PermissionPolicy se registran y aplican proteccion de roles d
             ->and(Gate::forUser($actor)->allows('delete', $fx['adminRole']))->toBeFalse()
             ->and(Gate::forUser($actor)->allows('delete', $fx['permExtra1']))->toBeTrue();
     }
+
+    // gestorRoles no-admin no puede editar ni eliminar su propio rol ni roles con permisos superiores
+    $rolPrivilegiado = Role::create(['name' => 'rol-con-admin-general', 'guard_name' => 'web']);
+    $rolPrivilegiado->givePermissionTo($fx['permAdminGeneral']);
+
+    expect(Gate::forUser($fx['gestorRoles'])->allows('update', $fx['gestorRolesRole']))->toBeFalse()
+        ->and(Gate::forUser($fx['gestorRoles'])->allows('delete', $fx['gestorRolesRole']))->toBeFalse()
+        ->and(Gate::forUser($fx['gestorRoles'])->allows('update', $rolPrivilegiado))->toBeFalse()
+        ->and(Gate::forUser($fx['gestorRoles'])->allows('delete', $rolPrivilegiado))->toBeFalse()
+        ->and(RolePolicy::canAssignPermissions($fx['gestorRoles'], [$fx['permAdminGeneral']->name]))->toBeFalse()
+        ->and(RolePolicy::canAssignPermissions($fx['gestorRoles'], [$fx['permExtra2']->name]))->toBeFalse()
+        ->and(RolePolicy::canAssignPermissions($fx['gestorRoles'], [$fx['permAdminMaterias']->name]))->toBeTrue();
 
     // soloPermisos gestiona permisos pero NO roles
     expect(Gate::forUser($fx['soloPermisos'])->allows('viewAny', Permission::class))->toBeTrue()
@@ -223,7 +240,16 @@ test('ruta heredada generic-delete mantiene compatibilidad para RolesyPermisos y
         ])
         ->assertForbidden();
 
-    // soloPermisos NO puede invocar deleteRole ni siquiera con ID inexistente (403, no 404)
+    // soloPermisos NO puede invocar deleteRole ni siquiera con ID malformado o inexistente (403 antes que 422/404)
+    $this->actingAs($fx['soloPermisos'])
+        ->postJson(route('generic-delete'), [
+            'controller' => 'RolesyPermisos',
+            'functionName' => 'deleteRole',
+            'id' => ['no-escalar'],
+            'isService' => true,
+        ])
+        ->assertForbidden();
+
     $this->actingAs($fx['soloPermisos'])
         ->postJson(route('generic-delete'), [
             'controller' => 'RolesyPermisos',
@@ -334,7 +360,8 @@ test('rutas de vistas, DataTables y create-role verifican RolePolicy y Permissio
     $this->actingAs($fx['soloPermisos'])->getJson(route('gestion-roles.data'))->assertForbidden();
     $this->actingAs($fx['profesor'])->getJson(route('gestion-roles.data'))->assertForbidden();
 
-    $this->actingAs($fx['soloPermisos'])->getJson(route('gestion-permisos.data'))->assertOk();
+    $permRows = collect($this->actingAs($fx['soloPermisos'])->getJson(route('gestion-permisos.data'))->assertOk()->json('data'))->keyBy('id');
+    expect($permRows[$fx['permExtra1']->id]['delete'])->toContain('data-id="'.$fx['permExtra1']->id.'"');
     $this->actingAs($fx['profesor'])->getJson(route('gestion-permisos.data'))->assertForbidden();
 
     // create-role/{role?}
@@ -383,7 +410,49 @@ test('RolesForm y PermisosForm verifican Policies, Locked y protegen roles reser
         ->call('save')
         ->assertForbidden();
 
+    // Asignar permiso de guard api a rol web falla validacion y NO flashea exito ni crea rol
+    Livewire::test(RolesForm::class)
+        ->set('name', 'rol-guard-invalido')
+        ->set('permissionSelected', [$fx['permApi']->name])
+        ->call('save')
+        ->assertHasErrors(['permissionSelected.0'])
+        ->assertDontSee('Role saved successfully');
+    expect(Role::where('name', 'rol-guard-invalido')->exists())->toBeFalse();
+
+    // Non-admin gestorRoles no puede crear rol con permiso privilegiado ni editar su propio rol
+    $this->actingAs($fx['gestorRoles']);
+    Livewire::test(RolesForm::class, ['role' => $fx['gestorRolesRole']->id])->assertForbidden();
+    Livewire::test(RolesForm::class)
+        ->set('name', 'rol-escalada-gestor')
+        ->set('permissionSelected', [$fx['permAdminGeneral']->name])
+        ->call('save')
+        ->assertForbidden();
+    expect(Role::where('name', 'rol-escalada-gestor')->exists())->toBeFalse();
+
+    // Super-Admin tampoco puede crear ni renombrar rol a Super-Admin, pero si puede editar rol administrador
+    $this->actingAs($fx['superAdmin']);
+    Livewire::test(RolesForm::class)
+        ->set('name', 'Super-Admin')
+        ->set('permissionSelected', [$fx['permAdminMaterias']->name])
+        ->call('save')
+        ->assertForbidden();
+
+    Livewire::test(RolesForm::class, ['role' => $fx['rolCustom1']->id])
+        ->set('name', 'Super-Admin')
+        ->set('permissionSelected', [$fx['permAdminMaterias']->name])
+        ->call('save')
+        ->assertForbidden();
+
+    Livewire::test(RolesForm::class, ['role' => $fx['adminRole']->id])
+        ->set('name', 'administrador')
+        ->set('permissionSelected', [$fx['permAdminMaterias']->name, $fx['permAdminGeneral']->name])
+        ->call('save')
+        ->assertHasNoErrors();
+    expect($fx['adminRole']->fresh()->permissions->pluck('name')->all())
+        ->toEqualCanonicalizing([$fx['permAdminMaterias']->name, $fx['permAdminGeneral']->name]);
+
     // Creacion y edicion validas en RolesForm
+    $this->actingAs($fx['admin']);
     Livewire::test(RolesForm::class)
         ->set('name', 'nuevo-rol-valido')
         ->set('permissionSelected', [$fx['permAdminMaterias']->name])
@@ -400,7 +469,7 @@ test('RolesForm y PermisosForm verifican Policies, Locked y protegen roles reser
         ->and($fx['rolCustom1']->fresh()->permissions->pluck('name')->all())
         ->toEqualCanonicalizing([$fx['permAdminMaterias']->name, $fx['permExtra1']->name]);
 
-    // PermisosForm: bloqueado sin permiso; permitido para soloPermisos
+    // PermisosForm: bloqueado sin permiso; permitido para soloPermisos; valida duplicado y guard invalido
     $this->actingAs($fx['profesor']);
     Livewire::test(PermisosForm::class)->assertForbidden();
 
@@ -414,4 +483,17 @@ test('RolesForm y PermisosForm verifican Policies, Locked y protegen roles reser
         ->assertHasNoErrors()
         ->assertDispatched('alert', type: 'success', message: 'Permiso creado exitosamente');
     expect(Permission::where('name', 'nuevo permiso test')->where('guard_name', 'web')->exists())->toBeTrue();
+
+    // Duplicado en mismo guard_name y guard_name invalido -> error de validacion
+    Livewire::test(PermisosForm::class)
+        ->set('name', 'nuevo permiso test')
+        ->set('guard_name', 'web')
+        ->call('save')
+        ->assertHasErrors(['name']);
+
+    Livewire::test(PermisosForm::class)
+        ->set('name', 'permiso-guard-invalido')
+        ->set('guard_name', 'invalido')
+        ->call('save')
+        ->assertHasErrors(['guard_name']);
 });

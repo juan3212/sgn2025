@@ -26,17 +26,34 @@ class RolesyPermisosService
             $this->assertRoleNameAllowed($request['name']);
         }
 
-        $validated = validator($request, [
-            'name' => 'required|string|max:255|unique:roles,name',
+        $guardName = ! empty($request['guard_name']) ? $request['guard_name'] : 'web';
+
+        $validated = validator([
+            'name' => $request['name'] ?? null,
+            'permissions' => $request['permissions'] ?? null,
+            'guard_name' => $guardName,
+        ], [
+            'name' => [
+                'required',
+                'string',
+                'max:255',
+                Rule::unique('roles', 'name')->where('guard_name', $guardName),
+            ],
+            'guard_name' => 'required|string|in:web,api',
             'permissions' => 'required|array|min:1|max:200',
-            'permissions.*' => 'string|exists:permissions,name',
+            'permissions.*' => [
+                'string',
+                Rule::exists('permissions', 'name')->where('guard_name', $guardName),
+            ],
         ])->validate();
+
+        $this->assertPermissionsAssignable($validated['permissions']);
 
         try {
             DB::transaction(function () use ($validated): void {
                 Role::create([
                     'name' => $validated['name'],
-                    'guard_name' => 'web',
+                    'guard_name' => $validated['guard_name'],
                 ])->syncPermissions($validated['permissions']);
             });
 
@@ -89,23 +106,32 @@ class RolesyPermisosService
     public function updateRole(array $request)
     {
         $role = isset($request['role_id'])
-            ? Role::findOrFail((int) $request['role_id'])
-            : Role::where('name', $request['role'] ?? '')->firstOrFail();
+            ? Role::with('permissions')->findOrFail((int) $request['role_id'])
+            : Role::with('permissions')->where('name', $request['role'] ?? '')->firstOrFail();
 
         Gate::authorize('update', $role);
+
+        if (isset($request['name']) && is_string($request['name'])) {
+            $this->assertRoleNameAllowed($request['name']);
+        }
+
+        $guardName = $role->guard_name ?: 'web';
 
         $validated = validator($request, [
             'name' => [
                 'required',
                 'string',
                 'max:255',
-                Rule::unique('roles', 'name')->ignore($role->id),
+                Rule::unique('roles', 'name')->where('guard_name', $guardName)->ignore($role->id),
             ],
             'permissions' => 'required|array|min:1|max:200',
-            'permissions.*' => 'string|exists:permissions,name',
+            'permissions.*' => [
+                'string',
+                Rule::exists('permissions', 'name')->where('guard_name', $guardName),
+            ],
         ])->validate();
 
-        $this->assertRoleNameAllowed($validated['name']);
+        $this->assertPermissionsAssignable($validated['permissions']);
 
         DB::transaction(function () use ($role, $validated): void {
             $role->name = $validated['name'];
@@ -121,7 +147,7 @@ class RolesyPermisosService
 
     public function deleteRole($id)
     {
-        $role = Role::findOrFail($id);
+        $role = Role::with('permissions')->findOrFail($id);
         Gate::authorize('delete', $role);
         $role->delete();
 
@@ -152,6 +178,17 @@ class RolesyPermisosService
         $actor = Auth::user();
         if (RolePolicy::isAdminRoleName($roleName) && (! $actor instanceof Usuario || ! UsuarioPolicy::isSuperAdmin($actor))) {
             throw new AuthorizationException('Solo Super-Admin puede gestionar el rol administrador.');
+        }
+    }
+
+    /**
+     * @param  array<int, string>  $permissions
+     */
+    private function assertPermissionsAssignable(array $permissions): void
+    {
+        $actor = Auth::user();
+        if (! $actor instanceof Usuario || ! RolePolicy::canAssignPermissions($actor, $permissions)) {
+            throw new AuthorizationException('No autorizado para asignar uno o más permisos seleccionados.');
         }
     }
 }

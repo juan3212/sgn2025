@@ -166,7 +166,7 @@ class UsuariosController extends Controller
 
         $count = DB::transaction(function () use ($ids): int {
             $usuarios = Usuario::withoutGlobalScope('usuarioRetirado')
-                ->with('roles')
+                ->with(['roles.permissions', 'permissions'])
                 ->whereIn('id', $ids)
                 ->lockForUpdate()
                 ->get();

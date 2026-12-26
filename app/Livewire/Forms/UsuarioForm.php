@@ -54,7 +54,7 @@ class UsuarioForm extends Component
         $user = Auth::user();
         $this->roles = $user instanceof Usuario
             ? Role::with('permissions')->get()
-                ->filter(static fn (Role $role): bool => UsuarioPolicy::canAssignRole($user, $role->name))
+                ->filter(static fn (Role $role): bool => UsuarioPolicy::canAssignRole($user, $role))
                 ->values()
             : collect();
     }

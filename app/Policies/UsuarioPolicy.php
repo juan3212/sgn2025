@@ -33,8 +33,9 @@ class UsuarioPolicy
         return method_exists($user, 'hasRole') && $user->hasRole('Super-Admin');
     }
 
-    public static function canAssignRole(Usuario $user, string $roleName): bool
+    public static function canAssignRole(Usuario $user, Role|string $role): bool
     {
+        $roleName = $role instanceof Role ? (string) $role->name : $role;
         $normalized = strtolower(trim($roleName));
         if ($normalized === '') {
             return false;
@@ -60,16 +61,21 @@ class UsuarioPolicy
             return false;
         }
 
-        $role = Role::on($user->getConnectionName())
-            ->with('permissions')
-            ->get()
-            ->first(static fn (Role $candidate): bool => strtolower($candidate->name) === $normalized);
+        $roleModel = $role instanceof Role
+            ? $role
+            : Role::on($user->getConnectionName())
+                ->with('permissions')
+                ->get()
+                ->first(static fn (Role $candidate): bool => strtolower($candidate->name) === $normalized);
 
-        if (! $role) {
+        if (! $roleModel) {
             return false;
         }
 
-        $rolePermissions = $role->permissions->pluck('name')->all();
+        $rolePermissions = $roleModel->relationLoaded('permissions')
+            ? $roleModel->permissions->pluck('name')->all()
+            : $roleModel->permissions()->pluck('name')->all();
+
         foreach ($rolePermissions as $permissionName) {
             if (in_array(strtolower($permissionName), self::PRIVILEGED_PERMISSIONS, true)) {
                 return false;
