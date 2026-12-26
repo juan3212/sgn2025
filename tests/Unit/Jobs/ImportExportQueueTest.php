@@ -579,6 +579,7 @@ class ImportExportQueueTest extends TestCase
         $admin->assignRole('Super-Admin');
 
         // Pre-warm schema cache for sgn2025 so SetDatabaseConnection accepts school_year=2025 without hitting real MySQL
+        Config::set('database.default_school_database', 'sgn2026');
         $manager = app(SchoolDatabaseManager::class);
         Cache::store('array')->put($manager->schemaCacheKey('sgn2025', 'mysql'), true, 300);
 

@@ -25,6 +25,11 @@ class SetDatabaseConnection
      */
     public function handle(Request $request, Closure $next): Response
     {
+        // Sin modo multi-ciclo (BD fija, p. ej. entorno de pruebas) no hay nada que conmutar.
+        if (! $this->databaseManager->usesSchoolCycles()) {
+            return $next($request);
+        }
+
         $connectionName = $this->databaseManager->resolveConnectionName();
 
         // 1. Obtener el año base desde configuración inmutable (compatible con config:cache, CLI, colas y multi-request)

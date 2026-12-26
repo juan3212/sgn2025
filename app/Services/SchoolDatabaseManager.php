@@ -34,6 +34,18 @@ class SchoolDatabaseManager
     }
 
     /**
+     * Indica si la aplicacion opera en modo multi-ciclo (una BD por ano escolar `sgnYYYY`).
+     *
+     * Solo es cierto cuando la base escolar configurada sigue el patron `sgnYYYY`. Asi, entornos con
+     * una BD fija (por ejemplo `sgn_test` en los tests) nunca cambian de esquema hacia una base real
+     * de un ciclo escolar.
+     */
+    public function usesSchoolCycles(): bool
+    {
+        return preg_match('/^sgn\d{4}$/', $this->resolveDefaultDatabase()) === 1;
+    }
+
+    /**
      * Resolve the immutable default school database name from config (compatible with config:cache).
      */
     public function resolveDefaultDatabase(?string $connection = null): string

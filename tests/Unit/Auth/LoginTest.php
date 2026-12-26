@@ -40,7 +40,7 @@ test('la pantalla de login se renderiza correctamente', function () {
 });
 
 test('un usuario con rol puede autenticarse mediante el formulario de login', function () {
-    $rol = '__test_rol_login_' . bin2hex(random_bytes(4));
+    $rol = '__test_rol_login_'.bin2hex(random_bytes(4));
     $usuario = loginCrearUsuario('secret-password', $rol);
 
     $component = Volt::test('pages.auth.login')
@@ -58,7 +58,7 @@ test('un usuario con rol puede autenticarse mediante el formulario de login', fu
 });
 
 test('un usuario con rol no puede autenticarse con contrasena invalida', function () {
-    $rol = '__test_rol_login_' . bin2hex(random_bytes(4));
+    $rol = '__test_rol_login_'.bin2hex(random_bytes(4));
     $usuario = loginCrearUsuario('secret-password', $rol);
 
     $component = Volt::test('pages.auth.login')
@@ -74,7 +74,7 @@ test('un usuario con rol no puede autenticarse con contrasena invalida', functio
     $this->assertGuest();
 });
 
-test('un usuario sin rol falla actualmente al intentar iniciar sesion por lectura de id sobre null', function () {
+test('un usuario sin rol ya no provoca error al iniciar sesion (corregido en A6)', function () {
     $usuario = loginCrearUsuario('secret-password', null);
 
     expect($usuario->roles()->count())->toBe(0);
@@ -83,6 +83,25 @@ test('un usuario sin rol falla actualmente al intentar iniciar sesion por lectur
         ->set('form.nuip', (string) $usuario->nuip)
         ->set('form.password', 'secret-password');
 
-    expect(fn () => $component->call('login'))
-        ->toThrow(ErrorException::class, 'Attempt to read property "id" on null');
+    // Antes de A6 lanzaba ErrorException ("Attempt to read property id on null").
+    $component->call('login')->assertHasNoErrors();
+
+    $this->assertAuthenticatedAs($usuario);
+});
+
+test('un usuario autenticado puede cerrar sesion mediante el componente de navegacion', function () {
+    $rol = '__test_rol_logout_'.bin2hex(random_bytes(4));
+    $usuario = loginCrearUsuario('secret-password', $rol);
+
+    $this->actingAs($usuario);
+
+    Volt::test('layout.navigation')
+        ->call('logout')
+        ->assertRedirect('/');
+
+    $this->assertGuest();
+});
+
+test('invitados son redirigidos al login al intentar acceder a /profile', function () {
+    $this->get('/profile')->assertRedirect(route('login'));
 });
