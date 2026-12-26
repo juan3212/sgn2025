@@ -239,6 +239,26 @@ test('retirarUsuario, UsuarioForm y UsuarioRetirado mantienen sincronizada la co
     $registro->delete();
     expect(Usuario::find($otro->id))->not->toBeNull()
         ->and(Usuario::find($otro->id)?->retirado)->toBeFalse();
+
+    // Si existieran filas duplicadas en usuario_retirado (BD sin indice UNIQUE), eliminar una no reactiva al usuario
+    Schema::table('usuario_retirado', function (Blueprint $table) {
+        $table->dropUnique('usuario_retirado_usuario_id_unique');
+    });
+
+    $dup1 = UsuarioRetirado::create([
+        'usuario_id' => $otro->id,
+        'motivo_retiro' => 'Registro 1',
+    ]);
+    $dup2 = UsuarioRetirado::create([
+        'usuario_id' => $otro->id,
+        'motivo_retiro' => 'Registro 2',
+    ]);
+
+    $dup1->delete();
+    expect(Usuario::withoutGlobalScope('usuarioRetirado')->find($otro->id)?->retirado)->toBeTrue();
+
+    $dup2->delete();
+    expect(Usuario::find($otro->id)?->retirado)->toBeFalse();
 });
 
 test('LoginForm autentica usuarios activos y rechaza retirados (incluso bloqueados) sin usar withoutGlobalScope', function () {

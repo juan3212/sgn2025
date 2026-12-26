@@ -20,6 +20,10 @@ class UsuarioRetirado extends Model
         });
 
         static::deleted(function (self $retirado): void {
+            if (self::where('usuario_id', $retirado->usuario_id)->exists()) {
+                return;
+            }
+
             Usuario::withoutGlobalScope('usuarioRetirado')
                 ->whereKey($retirado->usuario_id)
                 ->where('retirado', true)
