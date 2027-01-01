@@ -295,9 +295,9 @@ class GuardarNotasBatchTest extends TestCase
             ['estudiante_id' => $estA, 'actividad_id' => $act2b, 'valor' => 4.126],
             // Estudiante A: C3 sin pivote -> 0.00
             ['estudiante_id' => $estA, 'actividad_id' => $actSinPivote, 'valor' => 5.0, 'observacion' => null],
-            // Estudiante B: C1 todas con observacion ('NA' y '') -> 0.00
+            // Estudiante B: C1 todas con observacion no-NA ('Excusa' y '') -> 0.00
             // C2: act2a = 5.0 (null), act2b omite 'observacion' -> conserva 'NA' preexistente -> avg solo act2a = 5.0 -> 3.25
-            ['estudiante_id' => $estB, 'actividad_id' => $act1a, 'valor' => 0.0, 'observacion' => 'NA'],
+            ['estudiante_id' => $estB, 'actividad_id' => $act1a, 'valor' => 2.0, 'observacion' => 'Excusa'],
             ['estudiante_id' => $estB, 'actividad_id' => $act1b, 'valor' => 2.0, 'observacion' => ''],
             ['estudiante_id' => $estB, 'actividad_id' => $act2a, 'valor' => 5.0, 'observacion' => null],
             ['estudiante_id' => $estB, 'actividad_id' => $act2b, 'valor' => 4.0],
@@ -1013,5 +1013,321 @@ class GuardarNotasBatchTest extends TestCase
             ->where('materia_id', $materiaId)
             ->where('periodo_id', $periodo2)
             ->value('nota_final'), 0.0001);
+    }
+
+    public function test_rango_numerico_0_1_a_10_y_normalizacion_na_en_ambos_controladores(): void
+    {
+        $profesorId = $this->createUsuario('prof', 'Rango');
+        $estId = $this->createUsuario('est', 'Rango');
+        $periodoId = $this->createPeriodo();
+        $tipoNotaId = $this->createTipoNota();
+        $materiaId = $this->createMateria($profesorId);
+        $compId = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $compId);
+
+        $act1 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act2 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act3 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act4 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+
+        $this->enrollEstudianteEnMateria($estId, $materiaId);
+        $this->actingAsUsuario($profesorId, 'profesor');
+
+        $actCtrl = new notasActividadesController;
+        $notasCtrl = new NotasController;
+
+        // Valores inválidos: 0, -1, 10.1 -> rechazados con 422 en ambos controladores
+        foreach ([0, -1, 10.1] as $valorInvalido) {
+            $respAct = $actCtrl->saveNotasActividades(new Request([
+                'notas' => [
+                    ['estudiante_id' => $estId, 'actividad_id' => $act1, 'valor' => $valorInvalido, 'observacion' => null],
+                ],
+            ]));
+            $this->assertSame(422, $respAct->getStatusCode(), "saveNotasActividades debe rechazar valor {$valorInvalido}");
+
+            $respNotas = $notasCtrl->save(new Request([
+                'actividad_id' => $act1,
+                'notas' => [
+                    ['id' => $estId, 'valor' => $valorInvalido],
+                ],
+            ]));
+            $this->assertSame(422, $respNotas->getStatusCode(), "NotasController::save debe rechazar valor {$valorInvalido}");
+        }
+
+        $this->assertDatabaseMissing('notas', ['estudiante_id' => $estId, 'actividad_id' => $act1]);
+
+        // Valores válidos en saveNotasActividades: 0.1, 10, NA (sin valor, valor '' y valor null)
+        $act5 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act6 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+
+        $respValidAct = $actCtrl->saveNotasActividades(new Request([
+            'notas' => [
+                ['estudiante_id' => $estId, 'actividad_id' => $act1, 'valor' => 0.1, 'observacion' => null],
+                ['estudiante_id' => $estId, 'actividad_id' => $act2, 'valor' => 10, 'observacion' => null],
+                ['estudiante_id' => $estId, 'actividad_id' => $act3, 'observacion' => 'na'],
+                ['estudiante_id' => $estId, 'actividad_id' => $act5, 'valor' => '', 'observacion' => 'NA'],
+                ['estudiante_id' => $estId, 'actividad_id' => $act6, 'valor' => null, 'observacion' => 'NA'],
+            ],
+        ]));
+        $this->assertSame(200, $respValidAct->getStatusCode());
+
+        $nota1 = DB::table('notas')->where('estudiante_id', $estId)->where('actividad_id', $act1)->first();
+        $nota2 = DB::table('notas')->where('estudiante_id', $estId)->where('actividad_id', $act2)->first();
+        $nota3 = DB::table('notas')->where('estudiante_id', $estId)->where('actividad_id', $act3)->first();
+        $nota5 = DB::table('notas')->where('estudiante_id', $estId)->where('actividad_id', $act5)->first();
+        $nota6 = DB::table('notas')->where('estudiante_id', $estId)->where('actividad_id', $act6)->first();
+
+        $this->assertEqualsWithDelta(0.1, (float) $nota1->valor, 0.0001);
+        $this->assertNull($nota1->observacion);
+        $this->assertEqualsWithDelta(10.0, (float) $nota2->valor, 0.0001);
+        $this->assertNull($nota2->observacion);
+        $this->assertEqualsWithDelta(0.0, (float) $nota3->valor, 0.0001);
+        $this->assertSame('NA', $nota3->observacion);
+        $this->assertEqualsWithDelta(0.0, (float) $nota5->valor, 0.0001);
+        $this->assertSame('NA', $nota5->observacion);
+        $this->assertEqualsWithDelta(0.0, (float) $nota6->valor, 0.0001);
+        $this->assertSame('NA', $nota6->observacion);
+
+        // Valores válidos en NotasController::save: 0.1, 10 y NA (normaliza valor a 0 y observacion a 'NA')
+        $respValidNotas1 = $notasCtrl->save(new Request([
+            'actividad_id' => $act1,
+            'notas' => [['id' => $estId, 'valor' => 0.1]],
+        ]));
+        $this->assertSame(200, $respValidNotas1->getStatusCode());
+
+        $respValidNotas2 = $notasCtrl->save(new Request([
+            'actividad_id' => $act2,
+            'notas' => [['id' => $estId, 'valor' => 10]],
+        ]));
+        $this->assertSame(200, $respValidNotas2->getStatusCode());
+
+        $respValidNotasNa = $notasCtrl->save(new Request([
+            'actividad_id' => $act4,
+            'notas' => [['id' => $estId, 'valor' => 5, 'observacion' => ' na ']],
+        ]));
+        $this->assertSame(200, $respValidNotasNa->getStatusCode());
+
+        $nota4 = DB::table('notas')->where('estudiante_id', $estId)->where('actividad_id', $act4)->first();
+        $this->assertEqualsWithDelta(0.0, (float) $nota4->valor, 0.0001);
+        $this->assertSame('NA', $nota4->observacion);
+    }
+
+    public function test_p18_rechaza_todas_las_notas_de_competencia_en_na_con_422_y_rollback_en_ambos_controladores(): void
+    {
+        $profesorId = $this->createUsuario('prof', 'P18');
+        $estA = $this->createUsuario('estA', 'P18');
+        $estB = $this->createUsuario('estB', 'P18');
+        $periodoId = $this->createPeriodo();
+        $tipoNotaId = $this->createTipoNota();
+        $materiaId = $this->createMateria($profesorId);
+        $compId = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $compId);
+
+        $act1 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act2 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act3 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act4 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+
+        $this->enrollEstudianteEnMateria($estA, $materiaId);
+        $this->enrollEstudianteEnMateria($estB, $materiaId);
+        $this->actingAsUsuario($profesorId, 'profesor');
+
+        $actCtrl = new notasActividadesController;
+        $notasCtrl = new NotasController;
+
+        // 1. Lote nuevo en saveNotasActividades: estA tiene todas en NA + estB tiene nota válida -> debe fallar 422 y revertir TODO
+        $respNuevo = $actCtrl->saveNotasActividades(new Request([
+            'notas' => [
+                ['estudiante_id' => $estB, 'actividad_id' => $act1, 'valor' => 9.0, 'observacion' => null],
+                ['estudiante_id' => $estA, 'actividad_id' => $act1, 'valor' => 0, 'observacion' => 'NA'],
+                ['estudiante_id' => $estA, 'actividad_id' => $act2, 'valor' => 0, 'observacion' => 'NA'],
+            ],
+        ]));
+        $this->assertSame(422, $respNuevo->getStatusCode());
+        $dataNuevo = $respNuevo->getData(true);
+        $this->assertFalse($dataNuevo['success']);
+        $this->assertSame('El estudiante debe tener al menos una nota', $dataNuevo['message']);
+        // Rollback atómico: no persiste ni estA ni estB
+        $this->assertDatabaseMissing('notas', ['estudiante_id' => $estA, 'actividad_id' => $act1]);
+        $this->assertDatabaseMissing('notas', ['estudiante_id' => $estB, 'actividad_id' => $act1]);
+
+        // 2. Guardar combinación válida (10, 9, 5, NA) => promedio 8.0 * 0.5 = 4.00
+        $respValido = $actCtrl->saveNotasActividades(new Request([
+            'notas' => [
+                ['estudiante_id' => $estA, 'actividad_id' => $act1, 'valor' => 10, 'observacion' => null],
+                ['estudiante_id' => $estA, 'actividad_id' => $act2, 'valor' => 9, 'observacion' => null],
+                ['estudiante_id' => $estA, 'actividad_id' => $act3, 'valor' => 5, 'observacion' => null],
+                ['estudiante_id' => $estA, 'actividad_id' => $act4, 'valor' => 0, 'observacion' => 'NA'],
+            ],
+        ]));
+        $this->assertSame(200, $respValido->getStatusCode());
+        $this->assertEquals('4.00', DB::table('notas_finales_competencias')
+            ->where('estudiante_id', $estA)
+            ->where('materia_id', $materiaId)
+            ->where('competencia_id', $compId)
+            ->value('nota_final'));
+
+        // 3. Actualizar todas las notas numéricas existentes de estA a NA en saveNotasActividades -> 422 + rollback
+        $respUpdateNa = $actCtrl->saveNotasActividades(new Request([
+            'notas' => [
+                ['estudiante_id' => $estA, 'actividad_id' => $act1, 'valor' => 0, 'observacion' => 'NA'],
+                ['estudiante_id' => $estA, 'actividad_id' => $act2, 'valor' => 0, 'observacion' => 'NA'],
+                ['estudiante_id' => $estA, 'actividad_id' => $act3, 'valor' => 0, 'observacion' => 'NA'],
+            ],
+        ]));
+        $this->assertSame(422, $respUpdateNa->getStatusCode());
+        $this->assertSame('El estudiante debe tener al menos una nota', $respUpdateNa->getData(true)['message']);
+        // Las notas previas de estA siguen intactas tras el rollback
+        $this->assertNull(DB::table('notas')->where('estudiante_id', $estA)->where('actividad_id', $act1)->value('observacion'));
+        $this->assertEqualsWithDelta(10.0, (float) DB::table('notas')->where('estudiante_id', $estA)->where('actividad_id', $act1)->value('valor'), 0.0001);
+
+        // 4. NotasController::save: dejar a estB con una sola nota en NA -> 422 + rollback
+        $respNotasCtrlNuevo = $notasCtrl->save(new Request([
+            'actividad_id' => $act1,
+            'notas' => [
+                ['id' => $estB, 'valor' => 0, 'observacion' => 'NA'],
+            ],
+        ]));
+        $this->assertSame(422, $respNotasCtrlNuevo->getStatusCode());
+        $this->assertSame('El estudiante debe tener al menos una nota', $respNotasCtrlNuevo->getData(true)['message']);
+        $this->assertDatabaseMissing('notas', ['estudiante_id' => $estB, 'actividad_id' => $act1]);
+
+        // 5. NotasController::save: actualizar la única nota numérica existente de estB a NA -> 422 + rollback
+        $this->assertSame(200, $notasCtrl->save(new Request([
+            'actividad_id' => $act1,
+            'notas' => [['id' => $estB, 'valor' => 7.5]],
+        ]))->getStatusCode());
+
+        $respNotasCtrlUpdate = $notasCtrl->save(new Request([
+            'actividad_id' => $act1,
+            'notas' => [['id' => $estB, 'valor' => 0, 'observacion' => 'NA']],
+        ]));
+        $this->assertSame(422, $respNotasCtrlUpdate->getStatusCode());
+        $this->assertSame('El estudiante debe tener al menos una nota', $respNotasCtrlUpdate->getData(true)['message']);
+        $notaB = DB::table('notas')->where('estudiante_id', $estB)->where('actividad_id', $act1)->first();
+        $this->assertEqualsWithDelta(7.5, (float) $notaB->valor, 0.0001);
+        $this->assertNull($notaB->observacion);
+
+        // 6. P-18 con combinación mixta de observación no-NA ('Excusa') + 'NA' y cero notas con observacion IS NULL -> 422 + rollback
+        $estC = $this->createUsuario('estC', 'P18');
+        $this->enrollEstudianteEnMateria($estC, $materiaId);
+
+        $respExcusaMasNa = $actCtrl->saveNotasActividades(new Request([
+            'notas' => [
+                ['estudiante_id' => $estC, 'actividad_id' => $act1, 'valor' => 5.0, 'observacion' => 'Excusa'],
+                ['estudiante_id' => $estC, 'actividad_id' => $act2, 'valor' => 0, 'observacion' => 'NA'],
+            ],
+        ]));
+        $this->assertSame(422, $respExcusaMasNa->getStatusCode());
+        $this->assertSame('El estudiante debe tener al menos una nota', $respExcusaMasNa->getData(true)['message']);
+        $this->assertDatabaseMissing('notas', ['estudiante_id' => $estC, 'actividad_id' => $act1]);
+        $this->assertDatabaseMissing('notas', ['estudiante_id' => $estC, 'actividad_id' => $act2]);
+    }
+
+    public function test_save_notas_actividades_rechaza_claves_asociativas_con_puntos_para_evitar_bypass_de_rango(): void
+    {
+        $profesorId = $this->createUsuario('prof', 'DotKey');
+        $estId = $this->createUsuario('est', 'DotKey');
+        $periodoId = $this->createPeriodo();
+        $tipoNotaId = $this->createTipoNota();
+        $materiaId = $this->createMateria($profesorId);
+        $compId = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $compId);
+        $actId = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+
+        $this->enrollEstudianteEnMateria($estId, $materiaId);
+        $this->actingAsUsuario($profesorId, 'profesor');
+
+        $actCtrl = new notasActividadesController;
+
+        foreach ([999, 0] as $valorInvalido) {
+            $resp = $actCtrl->saveNotasActividades(new Request([
+                'notas' => [
+                    'a.b' => [
+                        'estudiante_id' => $estId,
+                        'actividad_id' => $actId,
+                        'valor' => $valorInvalido,
+                        'observacion' => null,
+                    ],
+                ],
+            ]));
+
+            $this->assertSame(422, $resp->getStatusCode());
+            $this->assertFalse($resp->getData(true)['success']);
+            $this->assertSame('validation', $resp->getData(true)['error_type']);
+        }
+
+        $this->assertDatabaseMissing('notas', [
+            'estudiante_id' => $estId,
+            'actividad_id' => $actId,
+        ]);
+    }
+
+    public function test_get_notas_estudiantes_calcula_promedio_excluyendo_na_y_vacias(): void
+    {
+        $profesorId = $this->createUsuario('prof', 'PromVis');
+        $estConNa = $this->createUsuario('estNa', 'PromVis');
+        $estParcial = $this->createUsuario('estParc', 'PromVis');
+        $estSinNotas = $this->createUsuario('estVacio', 'PromVis');
+
+        $periodoId = $this->createPeriodo();
+        $tipoNotaId = $this->createTipoNota();
+        $materiaId = $this->createMateria($profesorId);
+        $compId = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $compId);
+
+        $act1 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act2 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act3 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+        $act4 = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+
+        DB::table('roles')->insertOrIgnore([
+            'id' => 2,
+            'name' => 'estudiante',
+            'guard_name' => 'web',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        foreach ([$estConNa, $estParcial, $estSinNotas] as $estId) {
+            $this->enrollEstudianteEnMateria($estId, $materiaId);
+            DB::table('model_has_roles')->insertOrIgnore([
+                'role_id' => 2,
+                'model_type' => Usuario::class,
+                'model_id' => $estId,
+            ]);
+        }
+
+        // estConNa: 10, 9, 5 y NA => promedio 8
+        $this->createNota($estConNa, $act1, 10.0, null);
+        $this->createNota($estConNa, $act2, 9.0, null);
+        $this->createNota($estConNa, $act3, 5.0, null);
+        $this->createNota($estConNa, $act4, 0.0, 'NA');
+
+        // estParcial: 9 y 7 (dos actividades vacías sin registro en notas) => promedio 8
+        $this->createNota($estParcial, $act1, 9.0, null);
+        $this->createNota($estParcial, $act2, 7.0, null);
+
+        $controller = new notasActividadesController;
+        $controller->materia_id = $materiaId;
+        $controller->competencia_id = $compId;
+
+        $resultados = $controller->getNotasEstudiantes()->keyBy('estudiante_id');
+
+        $filaNa = $resultados->get($estConNa);
+        $this->assertNotNull($filaNa);
+        $this->assertSame(8.0, $filaNa['promedio']);
+        $this->assertSame('NA', $filaNa['actividades']->firstWhere('actividad_id', $act4)['comment']);
+
+        $filaParcial = $resultados->get($estParcial);
+        $this->assertNotNull($filaParcial);
+        $this->assertSame(8.0, $filaParcial['promedio']);
+        $this->assertSame('', $filaParcial['actividades']->firstWhere('actividad_id', $act3)['valor']);
+        $this->assertSame('', $filaParcial['actividades']->firstWhere('actividad_id', $act4)['valor']);
+
+        $filaVacio = $resultados->get($estSinNotas);
+        $this->assertNotNull($filaVacio);
+        $this->assertSame('—', $filaVacio['promedio']);
+        $this->assertSame('', $filaVacio['actividades']->firstWhere('actividad_id', $act1)['valor']);
     }
 }

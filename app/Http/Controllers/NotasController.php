@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 class NotasController extends Controller
 {
@@ -151,12 +152,20 @@ class NotasController extends Controller
         $notasData = $request->notas;
 
         // Validación de todas las notas antes de procesar
+        $preparedNotas = [];
         foreach ($notasData as $nota) {
+            $hasObservacion = is_array($nota) && array_key_exists('observacion', $nota);
+            $isNa = $hasObservacion
+                && is_string($nota['observacion'])
+                && strtoupper(trim($nota['observacion'])) === 'NA';
+
             $validator = Validator::make(
                 ['nota' => $nota],
                 rules: [
+                    'nota' => 'array',
                     'nota.id' => 'required|integer',
-                    'nota.valor' => 'required|numeric|between:0,10',
+                    'nota.valor' => $isNa ? 'nullable|numeric' : 'required|numeric|between:0.1,10',
+                    'nota.observacion' => 'nullable|string',
                 ],
             );
 
@@ -172,24 +181,21 @@ class NotasController extends Controller
                     422,
                 );
             }
-        }
 
-        $notasPorClave = [];
-        foreach ($notasData as $nota) {
-            $estudianteId = (int) $nota['id'];
-            $key = "{$estudianteId}:{$actividadId}";
-            $notasPorClave[$key] = [
-                'estudiante_id' => $estudianteId,
+            $row = [
+                'estudiante_id' => (int) $nota['id'],
                 'actividad_id' => $actividadId,
-                'valor' => $nota['valor'],
+                'valor' => $isNa ? 0 : $nota['valor'],
             ];
+
+            if ($hasObservacion) {
+                $row['observacion'] = $isNa ? 'NA' : $nota['observacion'];
+            }
+
+            $preparedNotas[] = $row;
         }
 
-        $notasRows = array_values($notasPorClave);
-        usort($notasRows, static function (array $a, array $b): int {
-            return ($a['estudiante_id'] <=> $b['estudiante_id'])
-                ?: ($a['actividad_id'] <=> $b['actividad_id']);
-        });
+        $notasRows = NotaFinalService::normalizeNotasBatch($preparedNotas);
 
         $authError = NotaFinalService::authorizeNotasPayload(
             $user,
@@ -208,27 +214,23 @@ class NotasController extends Controller
         }
 
         try {
-            DB::transaction(function () use ($notasRows): void {
-                if ($notasRows === []) {
-                    return;
-                }
-
-                foreach (array_chunk($notasRows, self::UPSERT_CHUNK_SIZE) as $chunk) {
-                    DB::table('notas')->upsert(
-                        $chunk,
-                        ['estudiante_id', 'actividad_id'],
-                        ['valor'],
-                    );
-                }
-
-                NotaFinalService::updateNotasFinalesBatch($notasRows);
-            });
+            NotaFinalService::persistNotasBatch($notasRows);
 
             return response()->json([
                 'success' => true,
                 'message' => 'Notas guardadas exitosamente',
                 'count' => count($notasData),
             ]);
+        } catch (ValidationException $e) {
+            return response()->json(
+                [
+                    'success' => false,
+                    'message' => $e->getMessage(),
+                    'error_type' => 'validation',
+                    'errors' => $e->errors(),
+                ],
+                422,
+            );
         } catch (\Illuminate\Database\QueryException $e) {
             report($e);
 

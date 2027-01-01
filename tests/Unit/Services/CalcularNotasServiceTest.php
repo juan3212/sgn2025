@@ -278,17 +278,18 @@ class CalcularNotasServiceTest extends TestCase
         $this->createNota($estudianteId, $actM1b, 5.0, null);
         $this->createNota($estudianteId, $actM2, 1.0, null);
 
-        // Caracterización: el JOIN con materia_has_competencia solo une por competencia_id
-        // y el WHERE filtra por actividades.materia_id, por lo que encuentra las notas de materia1
-        // aunque el pivote apunte a materia2, y excluye las actividades de materia2.
-        $this->assertSame(4.5, $this->service->calcularNotasCompetencia([
+        // P-18: el JOIN con materia_has_competencia filtra explícitamente por materia_id,
+        // por lo que sin enlace a materia1 retorna 0 (no usa el enlace de materia2).
+        $this->assertSame(0, $this->service->calcularNotasCompetencia([
             'estudiante' => $estudianteId,
             'competencia' => $competenciaId,
             'materia' => $materia1,
         ]));
+        $this->assertSame(0, $this->service->calcularNotasCompetenciasBatch([
+            ['estudiante' => $estudianteId, 'competencia' => $competenciaId, 'materia' => $materia1],
+        ])["{$estudianteId}:{$materia1}:{$competenciaId}"]);
 
-        // Al enlazarla también a materia1, cada nota se duplica uniformemente en el JOIN,
-        // pero el promedio aritmético simple permanece idéntico (4.5).
+        // Al enlazarla también a materia1, calcula únicamente las notas de materia1 sin duplicación cartesiana.
         $this->attachCompetenciaToMateria($materia1, $competenciaId);
 
         $this->assertSame(4.5, $this->service->calcularNotasCompetencia([
@@ -296,6 +297,42 @@ class CalcularNotasServiceTest extends TestCase
             'competencia' => $competenciaId,
             'materia' => $materia1,
         ]));
+        $this->assertSame(4.5, $this->service->calcularNotasCompetenciasBatch([
+            ['estudiante' => $estudianteId, 'competencia' => $competenciaId, 'materia' => $materia1],
+        ])["{$estudianteId}:{$materia1}:{$competenciaId}"]);
+    }
+
+    public function test_calcular_notas_competencia_promedio_con_na_ignora_na_en_denominador(): void
+    {
+        $profesorId = $this->createUsuario('prof');
+        $estudianteId = $this->createUsuario('est');
+        $periodoId = $this->createPeriodo();
+        $tipoNotaId = $this->createTipoNota();
+        $materiaId = $this->createMateria($profesorId);
+        $competenciaId = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $competenciaId);
+
+        $act1 = $this->createActividad($tipoNotaId, $materiaId, $competenciaId, $periodoId);
+        $act2 = $this->createActividad($tipoNotaId, $materiaId, $competenciaId, $periodoId);
+        $act3 = $this->createActividad($tipoNotaId, $materiaId, $competenciaId, $periodoId);
+        $act4 = $this->createActividad($tipoNotaId, $materiaId, $competenciaId, $periodoId);
+
+        $this->createNota($estudianteId, $act1, 10.0, null);
+        $this->createNota($estudianteId, $act2, 9.0, null);
+        $this->createNota($estudianteId, $act3, 5.0, null);
+        $this->createNota($estudianteId, $act4, 0.0, 'NA');
+
+        // (10 + 9 + 5) / 3 = 8 (NA no entra al denominador)
+        $this->assertSame(8.0, $this->service->calcularNotasCompetencia([
+            'estudiante' => $estudianteId,
+            'competencia' => $competenciaId,
+            'materia' => $materiaId,
+        ]));
+
+        $batch = $this->service->calcularNotasCompetenciasBatch([
+            ['estudiante' => $estudianteId, 'competencia' => $competenciaId, 'materia' => $materiaId],
+        ]);
+        $this->assertSame(8.0, $batch["{$estudianteId}:{$materiaId}:{$competenciaId}"]);
     }
 
     public function test_calcular_notas_materia_retorna_cero_sin_competencias_asociadas(): void

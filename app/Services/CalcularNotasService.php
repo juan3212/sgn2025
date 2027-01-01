@@ -44,6 +44,7 @@ class CalcularNotasService
         ->join('materia_has_competencia', 'materia_has_competencia.competencia_id', '=', 'competencias.id')
         ->join('actividades', 'actividades.competencia_id', '=', 'competencias.id')
         ->join('notas', 'notas.actividad_id', '=', 'actividades.id')
+        ->where('materia_has_competencia.materia_id', $materia)
         ->where('actividades.materia_id', $materia)
         ->where('actividades.competencia_id', $competencia)
         ->where('notas.estudiante_id', $estudiante)
@@ -102,7 +103,7 @@ class CalcularNotasService
     /**
      * Calcula en lote los promedios por (estudiante, materia, competencia) con la misma
      * semántica de calcularNotasCompetencia(): filtra observacion IS NULL, exige enlace
-     * en materia_has_competencia por competencia_id y redondea con promedioNotas().
+     * en materia_has_competencia por competencia_id y materia_id y redondea con promedioNotas().
      *
      * @param  array<int|string, array{estudiante: int, materia: int, competencia: int}>  $combinaciones
      * @return array<string, float|int> Mapa keyed por "{estudiante}:{materia}:{competencia}"
@@ -159,7 +160,8 @@ class CalcularNotasService
                         ->whereExists(function ($query) {
                             $query->select(DB::raw(1))
                                 ->from('materia_has_competencia')
-                                ->whereColumn('materia_has_competencia.competencia_id', 'actividades.competencia_id');
+                                ->whereColumn('materia_has_competencia.competencia_id', 'actividades.competencia_id')
+                                ->whereColumn('materia_has_competencia.materia_id', 'actividades.materia_id');
                         })
                         ->get();
 

@@ -28,10 +28,15 @@ class MostrarNotasService
 
     public function calcularPeriodo()
     {
-      $periodo = Periodo::where('fecha_inicio', '<=', date('Y-m-d'))
-      ->where('fecha_fin', '>=', date('Y-m-d'))
-      ->first();
-      return $periodo->id;
+        $periodo = Periodo::where('fecha_inicio', '<=', date('Y-m-d'))
+            ->where('fecha_fin', '>=', date('Y-m-d'))
+            ->first();
+
+        if (! $periodo) {
+            $periodo = Periodo::orderByDesc('fecha_fin')->first();
+        }
+
+        return $periodo?->id;
     }
 
     public function mostrarNotasCompetencia($estudianteId, $competenciaId, $materiaId)
@@ -41,45 +46,56 @@ class MostrarNotasService
         }
 
         $nota = NotaFinalCompetencia::select('nota_final', 'porcentaje')
-        ->join('competencias', 'competencia_id', '=', 'competencias.id')
-        ->where('competencia_id', $competenciaId)
-        ->where('estudiante_id', $estudianteId)
-        ->where('materia_id', $materiaId)
-        ->first();
-        if (!$nota) {
+            ->join('competencias', 'competencia_id', '=', 'competencias.id')
+            ->where('competencia_id', $competenciaId)
+            ->where('estudiante_id', $estudianteId)
+            ->where('materia_id', $materiaId)
+            ->first();
+        if (! $nota || (float) $nota->porcentaje <= 0) {
             return 0;
         }
-        $nota =  $nota->nota_final / $nota->porcentaje * 100;
+        $nota = $nota->nota_final / $nota->porcentaje * 100;
+
         return $nota;
     }
 
     public function mostrarNotasMateria($estudianteId, $materiaId, $periodoId = null, $withEvaluation = true)
     {
-        $nota = NotaFinalMateria::select('nota_final')
-        ->where('estudiante_id', $estudianteId)
-        ->where('materia_id', $materiaId)
-        ->where('periodo_id', $periodoId??$this->calcularPeriodo())
-        ->first();
-
-        if (!$nota) {
+        $periodoId = $periodoId ?? $this->calcularPeriodo();
+        if ($periodoId === null) {
             return 0;
         }
 
-        if($withEvaluation || $this->isAdmin || $this->isTeacher) {
+        $nota = NotaFinalMateria::select('nota_final')
+            ->where('estudiante_id', $estudianteId)
+            ->where('materia_id', $materiaId)
+            ->where('periodo_id', $periodoId)
+            ->first();
+
+        if (! $nota) {
+            return 0;
+        }
+
+        if ($withEvaluation || $this->isAdmin || $this->isTeacher) {
             return $nota->nota_final ?? 0;
         }
-        $evaluation = $this->getEvaluationCompetencia($estudianteId, $materiaId);
+        $evaluation = $this->getEvaluationCompetencia($estudianteId, $materiaId, $periodoId);
 
-        return $nota->nota_final - $evaluation ?? 0;
+        return ($nota->nota_final - $evaluation) ?? 0;
     }
 
-    private function getEvaluationCompetencia($estudianteId, $materiaId)
+    private function getEvaluationCompetencia($estudianteId, $materiaId, $periodoId = null)
     {
+        $periodoId = $periodoId ?? $this->calcularPeriodo();
+        if ($periodoId === null) {
+            return 0;
+        }
+
         $competencias = Competencia::query();
         $competencias = $this->checkIsEvaluationService->filterEvaluationQuery($competencias)
             ->join('materia_has_competencia', 'id', '=', 'materia_has_competencia.competencia_id')
             ->where('materia_has_competencia.materia_id', $materiaId)
-        ->get();
+            ->get();
 
         if ($competencias->isEmpty()) {
             return 0;
@@ -90,12 +106,13 @@ class MostrarNotasService
                 ->join('competencias', 'competencias.id', '=', 'notas_finales_competencias.competencia_id')
                 ->where('competencia_id', $competencia->id)
                 ->where('materia_id', $materiaId)
-                ->where('competencias.periodo_id', $this->calcularPeriodo())
+                ->where('competencias.periodo_id', $periodoId)
                 ->first();
             if ($evaluationNota && $evaluationNota->nota_final > 0) {
                 $nota += $evaluationNota->nota_final;
             }
         }
+
         return $nota ?? 0;
     }
 }

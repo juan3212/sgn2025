@@ -104,6 +104,10 @@ class NotasPeriodo extends Component
             ->where("materias.id", $this->materia_id)
             ->first();
 
+        if (! $materiaInfo) {
+            abort(404, 'Materia no encontrada');
+        }
+
         $this->grado_nombre = $materiaInfo->grado;
         $this->grupo_nombre = $materiaInfo->grupo;
         $this->grado_id = $materiaInfo->grado_id;
