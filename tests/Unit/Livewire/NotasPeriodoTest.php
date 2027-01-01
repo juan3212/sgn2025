@@ -486,3 +486,74 @@ test('NotasPeriodo retorna 404 cuando la materia no existe', function () {
         'materiaId' => 999999,
     ])->assertStatus(404);
 });
+
+test('notas-periodo envuelve modales y botones en el mismo x-data, sin wire:key duplicado, con atributos P-12/P-18 y guardado async/await coordinado', function () {
+    $component = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ]);
+
+    $html = $component->html();
+    $bladeSource = file_get_contents(resource_path('views/livewire/pages/profesores/notas-periodo.blade.php'));
+
+    // P-01: verificar con DOMXPath que el contenedor x-data="{ open: false, competenciaForm: false }"
+    // envuelve tanto los dos modales como los botones "Agregar Competencia" y "Agregar Actividad"
+    $dom = new DOMDocument;
+    libxml_use_internal_errors(true);
+    $dom->loadHTML('<?xml encoding="utf-8" ?>'.$html);
+    libxml_clear_errors();
+    $xpath = new DOMXPath($dom);
+
+    $scopeNodes = $xpath->query("//*[@x-data='{ open: false, competenciaForm: false }']");
+    expect($scopeNodes->length)->toBe(1);
+
+    $scope = $scopeNodes->item(0);
+    $modalOpen = $xpath->query(".//*[@x-show='open']", $scope);
+    $modalComp = $xpath->query(".//*[@x-show='competenciaForm']", $scope);
+    $btnComp = $xpath->query(".//button[contains(normalize-space(.), 'Agregar Competencia')]", $scope);
+    $btnAct = $xpath->query(".//button[contains(normalize-space(.), 'Agregar Actividad')]", $scope);
+
+    expect($modalOpen->length)->toBe(1)
+        ->and($modalComp->length)->toBe(1)
+        ->and($btnComp->length)->toBe(1)
+        ->and($btnAct->length)->toBe(1);
+
+    // Ambos modales deben tener x-cloak para evitar parpadeo inicial
+    expect($modalOpen->item(0)->hasAttribute('x-cloak'))->toBeTrue()
+        ->and($modalComp->item(0)->hasAttribute('x-cloak'))->toBeTrue();
+
+    // Sin wire:key duplicado en <livewire:forms.actividades-form ...>
+    expect($bladeSource)->not->toContain('wire:key="actividad-form"')
+        ->and(preg_match_all('/<livewire:forms\.actividades-form\b[^>]*>/', $bladeSource, $matches))->toBe(1);
+    expect(substr_count($matches[0][0], 'wire:key='))->toBe(1);
+
+    // Celdas editables incluyen data-competencia_id, data-initial-value y data-initial-observacion
+    $editableCells = $xpath->query("//span[contains(@class, 'editable-cell')]");
+    expect($editableCells->length)->toBeGreaterThan(0);
+
+    $firstCell = $editableCells->item(0);
+    expect($firstCell->getAttribute('data-competencia_id'))->toBe('100')
+        ->and($firstCell->getAttribute('data-actividad_id'))->toBe('1000')
+        ->and($firstCell->getAttribute('data-estudiante_id'))->toBe('2')
+        ->and($firstCell->getAttribute('data-initial-value'))->toBe('9.5')
+        ->and($firstCell->hasAttribute('data-initial-observacion'))->toBeTrue();
+
+    // P-04: saveNotas y saveComentarios coordinados con async/await y validación preventiva P-18
+    expect($bladeSource)
+        ->toContain('async function saveComentarios(')
+        ->toContain('async function saveNotas()')
+        ->toContain('await saveComentarios(')
+        ->toContain('El estudiante debe tener al menos una nota')
+        ->toContain('data-initial-comment');
+
+    // Inicialización segura fuera de DOMContentLoaded, livewire:navigated, protección de window.Livewire,
+    // uso de textContent (sin innerText) y preservación sin bloqueo de observaciones no-NA sin modificar
+    expect($bladeSource)
+        ->toContain('function initNotasPeriodo()')
+        ->toContain("document.readyState === 'loading'")
+        ->toContain("document.addEventListener('livewire:navigated', initNotasPeriodo)")
+        ->toContain('window.Livewire && typeof window.Livewire.on')
+        ->toContain('function isUnmodifiedNonNaObservation(')
+        ->toContain('cell.textContent')
+        ->not->toContain('cell.innerText');
+});

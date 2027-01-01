@@ -79,7 +79,8 @@ class NotasController extends Controller
                 'usuarios.apellido',
                 'usuarios.nuip',
                 'notas.valor',
-            ) // Selecciona solo los campos de la tabla usuarios
+                'notas.observacion',
+            ) // Selecciona solo los campos necesarios de usuarios y notas
             ->distinct() // Evita duplicados si hay múltiples coincidencias en las tablas relacionadas
             ->get();
 
@@ -93,11 +94,18 @@ class NotasController extends Controller
         return DataTables()
             ->of($students)
             ->addColumn('rates', function ($student) {
-                return '<span contenteditable="true" class="editable-cell" data-id="'.
-                    $student->id.
-                    '">'.
-                    $student->valor.
-                    '</span>';
+                $observacion = $student->observacion !== null ? trim((string) $student->observacion) : '';
+                $display = $observacion !== '' ? $observacion : ($student->valor !== null ? trim((string) $student->valor) : '');
+
+                return '<span contenteditable="true" class="editable-cell" data-id="'
+                    .$student->id
+                    .'" data-initial-value="'
+                    .e($display)
+                    .'" data-initial-observacion="'
+                    .e($observacion)
+                    .'">'
+                    .e($display)
+                    .'</span>';
             })
             ->rawColumns(['rates'])
             ->make(true);
@@ -117,85 +125,152 @@ class NotasController extends Controller
             );
         }
 
-        if (! $request->has('notas') || ! $request->has('actividad_id')) {
-            return response()->json(
+        $applyToAll = $request->boolean('apply_to_all');
+
+        if ($applyToAll) {
+            $applyAllValidator = Validator::make(
+                $request->only(['actividad_id', 'apply_to_all', 'valor_para_todos']),
                 [
-                    'success' => false,
-                    'message' => 'No se proporcionaron datos de notas',
-                    'error_type' => 'validation',
-                ],
-                400,
-            );
-        }
-
-        $batchValidator = Validator::make(
-            $request->only(['actividad_id', 'notas']),
-            [
-                'actividad_id' => 'required|integer',
-                'notas' => 'array|max:'.self::MAX_BATCH_SIZE,
-            ],
-        );
-
-        if ($batchValidator->fails()) {
-            return response()->json(
-                [
-                    'success' => false,
-                    'message' => 'Error de validación en los datos proporcionados',
-                    'error_type' => 'validation',
-                    'errors' => $batchValidator->errors(),
-                ],
-                422,
-            );
-        }
-
-        $actividadId = (int) $request->actividad_id;
-        $notasData = $request->notas;
-
-        // Validación de todas las notas antes de procesar
-        $preparedNotas = [];
-        foreach ($notasData as $nota) {
-            $hasObservacion = is_array($nota) && array_key_exists('observacion', $nota);
-            $isNa = $hasObservacion
-                && is_string($nota['observacion'])
-                && strtoupper(trim($nota['observacion'])) === 'NA';
-
-            $validator = Validator::make(
-                ['nota' => $nota],
-                rules: [
-                    'nota' => 'array',
-                    'nota.id' => 'required|integer',
-                    'nota.valor' => $isNa ? 'nullable|numeric' : 'required|numeric|between:0.1,10',
-                    'nota.observacion' => 'nullable|string',
+                    'actividad_id' => 'required|integer',
+                    'apply_to_all' => 'required|boolean',
+                    'valor_para_todos' => 'required|numeric|between:0.1,10',
                 ],
             );
 
-            if ($validator->fails()) {
+            if ($applyAllValidator->fails()) {
                 return response()->json(
                     [
                         'success' => false,
                         'message' => 'Error de validación en los datos proporcionados',
                         'error_type' => 'validation',
-                        'errors' => $validator->errors(),
-                        'data' => $nota,
+                        'errors' => $applyAllValidator->errors(),
                     ],
                     422,
                 );
             }
 
-            $row = [
-                'estudiante_id' => (int) $nota['id'],
-                'actividad_id' => $actividadId,
-                'valor' => $isNa ? 0 : $nota['valor'],
-            ];
+            $actividadId = (int) $request->input('actividad_id');
+            $valorParaTodos = (float) $request->input('valor_para_todos');
 
-            if ($hasObservacion) {
-                $row['observacion'] = $isNa ? 'NA' : $nota['observacion'];
+            $actividadAuthError = NotaFinalService::authorizeNotasPayload(
+                $user,
+                [$actividadId],
+                [],
+            );
+            if ($actividadAuthError !== null) {
+                return response()->json(
+                    [
+                        'success' => false,
+                        'message' => $actividadAuthError['message'],
+                        'error_type' => $actividadAuthError['error_type'],
+                    ],
+                    $actividadAuthError['status'],
+                );
             }
 
-            $preparedNotas[] = $row;
-        }
+            $students = $this->getStudents($request);
+            $preparedNotas = [];
+            foreach ($students as $student) {
+                $row = [
+                    'estudiante_id' => (int) $student->id,
+                    'actividad_id' => $actividadId,
+                    'valor' => $valorParaTodos,
+                ];
 
-        $notasRows = NotaFinalService::normalizeNotasBatch($preparedNotas);
+                if (
+                    $student->observacion !== null
+                    && strtoupper(trim((string) $student->observacion)) === 'NA'
+                ) {
+                    $row['observacion'] = null;
+                }
+
+                $preparedNotas[] = $row;
+            }
+
+            $notasRows = NotaFinalService::normalizeNotasBatch($preparedNotas);
+            $responseCount = count($notasRows);
+        } else {
+            if (! $request->has('notas') || ! $request->has('actividad_id')) {
+                return response()->json(
+                    [
+                        'success' => false,
+                        'message' => 'No se proporcionaron datos de notas',
+                        'error_type' => 'validation',
+                    ],
+                    400,
+                );
+            }
+
+            $batchValidator = Validator::make(
+                $request->only(['actividad_id', 'notas']),
+                [
+                    'actividad_id' => 'required|integer',
+                    'notas' => 'array|max:'.self::MAX_BATCH_SIZE,
+                ],
+            );
+
+            if ($batchValidator->fails()) {
+                return response()->json(
+                    [
+                        'success' => false,
+                        'message' => 'Error de validación en los datos proporcionados',
+                        'error_type' => 'validation',
+                        'errors' => $batchValidator->errors(),
+                    ],
+                    422,
+                );
+            }
+
+            $actividadId = (int) $request->actividad_id;
+            $notasData = $request->notas;
+
+            // Validación de todas las notas antes de procesar
+            $preparedNotas = [];
+            foreach ($notasData as $nota) {
+                $hasObservacion = is_array($nota) && array_key_exists('observacion', $nota);
+                $isNa = $hasObservacion
+                    && is_string($nota['observacion'])
+                    && strtoupper(trim($nota['observacion'])) === 'NA';
+
+                $validator = Validator::make(
+                    ['nota' => $nota],
+                    rules: [
+                        'nota' => 'array',
+                        'nota.id' => 'required|integer',
+                        'nota.valor' => $isNa ? 'nullable|numeric' : 'required|numeric|between:0.1,10',
+                        'nota.observacion' => 'nullable|string',
+                    ],
+                );
+
+                if ($validator->fails()) {
+                    return response()->json(
+                        [
+                            'success' => false,
+                            'message' => 'Error de validación en los datos proporcionados',
+                            'error_type' => 'validation',
+                            'errors' => $validator->errors(),
+                            'data' => $nota,
+                        ],
+                        422,
+                    );
+                }
+
+                $row = [
+                    'estudiante_id' => (int) $nota['id'],
+                    'actividad_id' => $actividadId,
+                    'valor' => $isNa ? 0 : $nota['valor'],
+                ];
+
+                if ($hasObservacion) {
+                    $row['observacion'] = $isNa ? 'NA' : $nota['observacion'];
+                }
+
+                $preparedNotas[] = $row;
+            }
+
+            $notasRows = NotaFinalService::normalizeNotasBatch($preparedNotas);
+            $responseCount = count($notasData);
+        }
 
         $authError = NotaFinalService::authorizeNotasPayload(
             $user,
@@ -219,7 +294,7 @@ class NotasController extends Controller
             return response()->json([
                 'success' => true,
                 'message' => 'Notas guardadas exitosamente',
-                'count' => count($notasData),
+                'count' => $responseCount,
             ]);
         } catch (ValidationException $e) {
             return response()->json(
