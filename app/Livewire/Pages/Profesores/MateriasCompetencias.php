@@ -35,7 +35,7 @@ class MateriasCompetencias extends Component
 
         $this->materia = $materia;
         $this->periodos = $periodos;
-        $this->periodoSelected = $periodoSelected->id;
+        $this->periodoSelected = $periodoSelected?->id ?? $periodos->last()?->id;
     }
     
     public function render()

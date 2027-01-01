@@ -5,10 +5,13 @@ use App\Models\Actividad;
 use App\Models\NotaFinalCompetencia;
 use App\Models\NotaFinalMateria;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Validation\ValidationException;
 use App\Services\CalcularNotasService;
 
 class NotaFinalService
 {
+    public const ERROR_MIN_UNA_NOTA = 'El estudiante debe tener al menos una nota';
+
     private const BATCH_CHUNK_SIZE = 500;
 
     /**
@@ -323,6 +326,8 @@ class NotaFinalService
                 }
             }
 
+            self::validateCompetenciaNotasInvariant($competenciasAfectadas);
+
             $calcularNotas = new CalcularNotasService;
             $promediosCompetencias = $calcularNotas->calcularNotasCompetenciasBatch($competenciasAfectadas);
 
@@ -379,6 +384,80 @@ class NotaFinalService
                 );
             }
         });
+    }
+
+    /**
+     * Valida la invariante P-18 por competencia: un estudiante no puede quedar con al menos
+     * una nota marcada como 'NA' y cero notas numéricas válidas (observacion IS NULL) en una
+     * misma combinación (estudiante_id, materia_id, competencia_id).
+     *
+     * @param  array<int|string, array{estudiante: int, materia: int, competencia: int}>  $competenciasAfectadas
+     *
+     * @throws ValidationException
+     */
+    public static function validateCompetenciaNotasInvariant(array $competenciasAfectadas): void
+    {
+        if ($competenciasAfectadas === []) {
+            return;
+        }
+
+        $porMateria = [];
+        foreach ($competenciasAfectadas as $combo) {
+            $estudianteId = (int) $combo['estudiante'];
+            $materiaId = (int) $combo['materia'];
+            $competenciaId = (int) $combo['competencia'];
+            $key = "{$estudianteId}:{$materiaId}:{$competenciaId}";
+            $porMateria[$materiaId][$competenciaId][$estudianteId] = $key;
+        }
+
+        foreach ($porMateria as $materiaId => $porCompetencia) {
+            foreach (array_chunk(array_keys($porCompetencia), 100) as $chunkCompetenciaIds) {
+                $estudiantesDelChunk = [];
+                foreach ($chunkCompetenciaIds as $competenciaId) {
+                    foreach ($porCompetencia[$competenciaId] as $estudianteId => $key) {
+                        $estudiantesDelChunk[$estudianteId][$key] = true;
+                    }
+                }
+
+                foreach (array_chunk($estudiantesDelChunk, 200, true) as $chunkEstudiantes) {
+                    $chunkEstudianteIds = array_keys($chunkEstudiantes);
+                    $targetKeys = [];
+                    foreach ($chunkEstudiantes as $keysEstudiante) {
+                        foreach ($keysEstudiante as $key => $_) {
+                            $targetKeys[$key] = true;
+                        }
+                    }
+
+                    $violaciones = DB::table('notas')
+                        ->select(
+                            'notas.estudiante_id',
+                            'actividades.materia_id',
+                            'actividades.competencia_id',
+                        )
+                        ->join('actividades', 'notas.actividad_id', '=', 'actividades.id')
+                        ->where('actividades.materia_id', $materiaId)
+                        ->whereIn('actividades.competencia_id', $chunkCompetenciaIds)
+                        ->whereIn('notas.estudiante_id', $chunkEstudianteIds)
+                        ->groupBy(
+                            'notas.estudiante_id',
+                            'actividades.materia_id',
+                            'actividades.competencia_id',
+                        )
+                        ->havingRaw("SUM(CASE WHEN UPPER(TRIM(COALESCE(notas.observacion, ''))) = 'NA' THEN 1 ELSE 0 END) > 0")
+                        ->havingRaw('SUM(CASE WHEN notas.observacion IS NULL THEN 1 ELSE 0 END) = 0')
+                        ->get();
+
+                    foreach ($violaciones as $row) {
+                        $key = ((int) $row->estudiante_id).':'.((int) $row->materia_id).':'.((int) $row->competencia_id);
+                        if (isset($targetKeys[$key])) {
+                            throw ValidationException::withMessages([
+                                'notas' => [self::ERROR_MIN_UNA_NOTA],
+                            ]);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /**

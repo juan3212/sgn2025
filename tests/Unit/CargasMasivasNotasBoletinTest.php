@@ -194,7 +194,7 @@ test('getNotasEstudiantes carga notas en una sola consulta y maneja notas faltan
         ->and($resultados)->toHaveCount(3);
 
     $fila1 = $resultados->firstWhere('estudiante_id', $est1->id);
-    expect($fila1['promedio'])->toBe(5.92)
+    expect($fila1['promedio'])->toBe(8.88)
         ->and($fila1['actividades']->toArray())->toBe([
             ['actividad_id' => $act1, 'actividad' => 'Taller 1', 'valor' => 8.5, 'comment' => null],
             ['actividad_id' => $act2, 'actividad' => 'Quiz 1', 'valor' => 9.25, 'comment' => null],
@@ -202,16 +202,16 @@ test('getNotasEstudiantes carga notas en una sola consulta y maneja notas faltan
         ]);
 
     $fila2 = $resultados->firstWhere('estudiante_id', $est2->id);
-    expect($fila2['promedio'])->toBe(1.67)
+    expect($fila2['promedio'])->toBe('—')
         ->and($fila2['actividades']->toArray())->toBe([
             ['actividad_id' => $act1, 'actividad' => 'Taller 1', 'valor' => 5.0, 'comment' => 'Bien'],
-            ['actividad_id' => $act2, 'actividad' => 'Quiz 1', 'valor' => 0, 'comment' => null],
-            ['actividad_id' => $act3, 'actividad' => 'Examen', 'valor' => 0, 'comment' => null],
+            ['actividad_id' => $act2, 'actividad' => 'Quiz 1', 'valor' => '', 'comment' => null],
+            ['actividad_id' => $act3, 'actividad' => 'Examen', 'valor' => '', 'comment' => null],
         ]);
 
     $fila3 = $resultados->firstWhere('estudiante_id', $est3->id);
-    expect($fila3['promedio'])->toBe(0.0)
-        ->and($fila3['actividades']->pluck('valor')->all())->toBe([0, 0, 0])
+    expect($fila3['promedio'])->toBe('—')
+        ->and($fila3['actividades']->pluck('valor')->all())->toBe(['', '', ''])
         ->and($fila3['actividades']->pluck('comment')->all())->toBe([null, null, null]);
 });
 
@@ -343,7 +343,7 @@ test('getNotasEstudiantes preserva semantica first() por id asc ante filas dupli
 
     expect($actividad['valor'])->toBe(8.5)
         ->and($actividad['comment'])->toBe('primera')
-        ->and($resultados->first()['promedio'])->toBe(8.5);
+        ->and($resultados->first()['promedio'])->toBe('—');
 });
 
 test('Boletin::setNotas ejecuta 3 consultas masivas fijas, ordena, calcula bordes y limpia materia_id de attributes y original', function () {

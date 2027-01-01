@@ -479,3 +479,10 @@ test('actividad-competencia-guardada ejecuta getData una sola vez y refresca act
         ->assertDontSee('2.55')
         ->assertDontSee('3.15');
 });
+
+test('NotasPeriodo retorna 404 cuando la materia no existe', function () {
+    Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 999999,
+    ])->assertStatus(404);
+});

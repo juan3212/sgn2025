@@ -10,6 +10,7 @@ use App\Services\NotaFinalService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Validator;
+use Illuminate\Validation\ValidationException;
 
 class notasActividadesController extends Controller
 {
@@ -69,22 +70,29 @@ class notasActividadesController extends Controller
         $resultados = collect();
         foreach ($estudiantes as $estudiante) {
             $actividadesEstudiante = collect();
+            $notasNumericasValidas = [];
             foreach ($actividades as $actividad) {
                 $nota = $notas->get($estudiante->id.'-'.$actividad->id);
                 $actividadesEstudiante->push([
                     'actividad_id' => $actividad->id,
                     'actividad' => $actividad->nombre,
-                    'valor' => $nota->valor ?? 0,
+                    'valor' => $nota !== null ? $nota->valor : '',
                     'comment' => $nota->observacion ?? null,
                 ]);
+
+                if ($nota !== null && $nota->observacion === null) {
+                    $notasNumericasValidas[] = (float) $nota->valor;
+                }
             }
-            $promedio = $actividadesEstudiante->avg('valor');
+            $promedio = $notasNumericasValidas !== []
+                ? round(array_sum($notasNumericasValidas) / count($notasNumericasValidas), 2)
+                : '—';
             $resultados->push([
                 'estudiante_id' => $estudiante->id,
                 'nombre' => $estudiante->nombre,
                 'apellido' => $estudiante->apellido,
                 'actividades' => $actividadesEstudiante,
-                'promedio' => round($promedio ?? 0, 2),
+                'promedio' => $promedio,
             ]);
         }
 
@@ -172,28 +180,63 @@ class notasActividadesController extends Controller
             );
         }
 
-        $validator = Validator::make($request->all(), [
-            'notas' => 'required|array|max:'.self::MAX_BATCH_SIZE,
-            'notas.*.estudiante_id' => 'required|integer',
-            'notas.*.actividad_id' => 'required|integer',
-            'notas.*.valor' => 'required|numeric|between:0,10',
-            'notas.*.observacion' => 'nullable|string',
+        $batchValidator = Validator::make($request->all(), [
+            'notas' => 'required|array|list|max:'.self::MAX_BATCH_SIZE,
         ]);
 
-        if ($validator->fails()) {
+        if ($batchValidator->fails()) {
             return response()->json(
                 [
                     'success' => false,
                     'message' => 'Error de validación en los datos proporcionados',
                     'error_type' => 'validation',
-                    'errors' => $validator->errors(),
+                    'errors' => $batchValidator->errors(),
                     'data' => $request->all(),
                 ],
                 422,
             );
         }
 
-        $notasRows = NotaFinalService::normalizeNotasBatch($request->notas);
+        $preparedNotas = [];
+        foreach ($request->input('notas') as $nota) {
+            $hasObservacion = is_array($nota) && array_key_exists('observacion', $nota);
+            $isNa = $hasObservacion
+                && is_string($nota['observacion'])
+                && strtoupper(trim($nota['observacion'])) === 'NA';
+
+            $itemValidator = Validator::make(
+                ['nota' => $nota],
+                [
+                    'nota' => 'array',
+                    'nota.estudiante_id' => 'required|integer',
+                    'nota.actividad_id' => 'required|integer',
+                    'nota.valor' => $isNa ? 'nullable|numeric' : 'required|numeric|between:0.1,10',
+                    'nota.observacion' => 'nullable|string',
+                ],
+            );
+
+            if ($itemValidator->fails()) {
+                return response()->json(
+                    [
+                        'success' => false,
+                        'message' => 'Error de validación en los datos proporcionados',
+                        'error_type' => 'validation',
+                        'errors' => $itemValidator->errors(),
+                        'data' => $request->all(),
+                    ],
+                    422,
+                );
+            }
+
+            if ($isNa) {
+                $nota['observacion'] = 'NA';
+                $nota['valor'] = 0;
+            }
+
+            $preparedNotas[] = $nota;
+        }
+
+        $notasRows = NotaFinalService::normalizeNotasBatch($preparedNotas);
 
         $authError = NotaFinalService::authorizeNotasPayload(
             $user,
@@ -219,6 +262,16 @@ class notasActividadesController extends Controller
                 'message' => 'Notas guardadas exitosamente',
                 'count' => count($request->notas),
             ]);
+        } catch (ValidationException $e) {
+            return response()->json(
+                [
+                    'success' => false,
+                    'message' => $e->getMessage(),
+                    'error_type' => 'validation',
+                    'errors' => $e->errors(),
+                ],
+                422,
+            );
         } catch (\Throwable $e) {
             report($e);
 

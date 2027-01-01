@@ -81,6 +81,7 @@ class ActividadesController extends Controller
 
         $query = Actividad::with('tipoNota')
             ->where('materia_id', $materiaModel->id)
+            ->where('periodo_id', $periodo)
             ->where('competencia_id', $competencia);
 
         $deleteAllowedCache = [];
