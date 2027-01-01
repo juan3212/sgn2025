@@ -210,6 +210,7 @@ Route::get('calificaciones/{materia_id}/{periodo_id}', function (
         'periodoId' => $periodo_id,
     ]);
 })
+    ->whereNumber(['materia_id', 'periodo_id'])
     ->middleware(['auth', 'role_or_permission:administrador|administrar notas'])
     ->name('calificaciones');
 
@@ -240,6 +241,7 @@ Route::get('notas/{actividad_id}', [
     App\Http\Controllers\NotasController::class,
     'render',
 ])
+    ->whereNumber('actividad_id')
     ->middleware(['auth', 'role_or_permission:administrador|administrar notas'])
     ->name('notas.data');
 
@@ -248,6 +250,7 @@ Route::get('notas-actividades/{materia_id}/{competencia_id}', [
     App\Http\Controllers\notasActividadesController::class,
     'render',
 ])
+    ->whereNumber(['materia_id', 'competencia_id'])
     ->middleware(['auth', 'role_or_permission:administrador|administrar notas'])
     ->name('notas-actividades');
 
@@ -275,7 +278,7 @@ Route::post('notas/saveNotasActividades', [
 Route::post('notas/saveComentarios', [
     App\Http\Controllers\Notas\ComentariosController::class,
     'saveComentarios',
-])->middleware(['auth', 'permission:administrar notas']);
+])->middleware(['auth', 'role_or_permission:administrador|administrar notas']);
 
 // edit usuarios
 Route::get('edit-user/{userId?}', [

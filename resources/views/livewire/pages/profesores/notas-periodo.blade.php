@@ -194,7 +194,7 @@
                                 </th>
                             @endif
                         @endforeach
-                        @if($nombre_materia == "SCHOOL BEHAVIOR")
+                        @if($this->esMateriaComentarios())
                         <th rowspan="2" class="sticky left-[600px] z-20 bg-gray-200 px-4 py-3 border-b border-gray-300 shadow-sm min-w-[100px] max-sm:left-0 max-sm:z-10">
                             Comentarios
                         </th>
@@ -259,7 +259,7 @@
                                     </td>
                                 @endforeach
                             @endforeach
-                            @if($nombre_materia == 'SCHOOL BEHAVIOR')
+                            @if($this->esMateriaComentarios())
                             @php
                                 $initialComment = trim((string) ($estudiante->comentariosPeriodo->firstWhere('periodo_id', $periodo_id)?->comentario ?? ''));
                             @endphp
@@ -469,7 +469,7 @@
                 const valorRaw = (cell.textContent || '').trim();
                 const initialComment = (cell.dataset.initialComment || '').trim();
 
-                if (valorRaw !== '' && valorRaw !== initialComment) {
+                if (valorRaw !== initialComment && (valorRaw !== '' || initialComment !== '')) {
                     comentariosParaGuardar.push({
                         estudiante_id: cell.dataset.estudiante_id,
                         actividad_id: cell.dataset.actividad_id,

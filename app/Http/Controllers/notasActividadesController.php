@@ -6,6 +6,7 @@ use App\Models\Actividad;
 use App\Models\Materia;
 use App\Models\Nota;
 use App\Models\Usuario;
+use App\Policies\MateriaPolicy;
 use App\Services\NotaFinalService;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -32,6 +33,10 @@ class notasActividadesController extends Controller
     public function getNotasEstudiantes()
     {
         $this->getActividades();
+
+        if ($this->grado === null || $this->grupo === null || empty($this->actividades['actividades_id'])) {
+            return collect();
+        }
 
         $actividades = Actividad::whereIn(
             'id',
@@ -291,7 +296,31 @@ class notasActividadesController extends Controller
 
     public function render($materia_id, $competencia_id)
     {
-        $this->materia_id = $materia_id;
+        $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
+
+        $materiaId = filter_var($materia_id, FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1],
+        ]);
+        if ($materiaId === false) {
+            abort(404, 'Materia no encontrada');
+        }
+
+        $materia = Materia::find((int) $materiaId);
+        if (! $materia) {
+            abort(404, 'Materia no encontrada');
+        }
+
+        $isAuthorized = MateriaPolicy::isAdminUser($user)
+            || ($materia->profesor_id !== null && (int) $materia->profesor_id === (int) $user->id);
+
+        if (! $isAuthorized) {
+            abort(403, 'No autorizado para acceder a esta materia');
+        }
+
+        $this->materia_id = (int) $materiaId;
         $this->competencia_id = $competencia_id;
         $this->getMateria();
         $estudiantesNotas = $this->getNotasEstudiantes();

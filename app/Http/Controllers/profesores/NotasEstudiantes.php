@@ -4,11 +4,14 @@ namespace App\Http\Controllers\profesores;
 
 use App\Http\Controllers\Controller;
 use App\Models\Materia;
-use App\Models\UsuarioGrado;
+use App\Models\Usuario;
+use App\Policies\MateriaPolicy;
 use App\Services\MostrarNotasService;
 use App\View\Components\progressBar;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
 use Illuminate\Support\Facades\Blade;
+use Illuminate\Support\Facades\Validator;
 
 class NotasEstudiantes extends Controller
 {
@@ -35,25 +38,62 @@ class NotasEstudiantes extends Controller
 
     public function getEstudiantes($materiaId)
     {
-        $materia = $this->dataOfMateria($materiaId);
+        $materia = $materiaId instanceof Materia
+            ? $materiaId
+            : $this->dataOfMateria($materiaId);
+
         if (! $materia) {
             return collect();
         }
 
-        $estudiantes = UsuarioGrado::where('grado_id', $materia->grado_id)
-            ->where('grupo_id', $materia->grupo_id)
-            ->join('usuarios', 'usuarios.id', '=', 'usuario_grado.usuario_id')
+        return Usuario::query()
             ->select('usuarios.id', 'usuarios.nombre', 'usuarios.apellido')
+            ->join('usuario_grado', function ($join) use ($materia) {
+                $join->on('usuarios.id', '=', 'usuario_grado.usuario_id')
+                    ->where('usuario_grado.grado_id', '=', $materia->grado_id)
+                    ->where('usuario_grado.grupo_id', '=', $materia->grupo_id);
+            })
+            ->whereHas('roles', function ($query) {
+                $query->where('name', 'estudiante');
+            })
+            ->distinct()
+            ->orderBy('usuarios.apellido', 'asc')
+            ->orderBy('usuarios.nombre', 'asc')
             ->get();
-
-        return $estudiantes;
     }
 
     public function dataOfEstudiante(Request $request)
     {
-        $estudiante = $this->getEstudiantes($request->materia);
-        $this->periodo = $request->periodo;
-        $this->materia = $request->materia;
+        $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
+
+        $validator = Validator::make($request->all(), [
+            'materia' => ['required', 'integer', 'min:1'],
+            'periodo' => ['nullable', 'integer', 'min:1'],
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'message' => 'Parámetros de consulta inválidos',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $materiaId = (int) $request->input('materia');
+        $materia = Materia::findOrFail($materiaId);
+
+        $isAuthorized = MateriaPolicy::isAdminUser($user)
+            || ($materia->profesor_id !== null && (int) $materia->profesor_id === (int) $user->id);
+
+        if (! $isAuthorized) {
+            abort(403, 'No autorizado para consultar los estudiantes de esta materia');
+        }
+
+        $estudiante = $this->getEstudiantes($materia);
+        $this->periodo = $request->filled('periodo') ? (int) $request->input('periodo') : null;
+        $this->materia = $materiaId;
 
         return datatables()->of($estudiante)
             ->addColumn('nota', function ($estudiante) {

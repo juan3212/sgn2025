@@ -2,6 +2,7 @@
 
 namespace App\Exports;
 
+use App\Livewire\Pages\Profesores\NotasPeriodo;
 use Maatwebsite\Excel\Concerns\FromArray;
 use Maatwebsite\Excel\Concerns\ShouldAutoSize;
 use Maatwebsite\Excel\Concerns\WithStyles;
@@ -51,7 +52,7 @@ class PlanillaNotasPeriodoExport implements FromArray, ShouldAutoSize, WithStyle
 
     protected function buildExportData(): void
     {
-        $isBehavior = trim(strtoupper($this->nombre_materia)) === 'SCHOOL BEHAVIOR';
+        $isBehavior = NotasPeriodo::esNombreMateriaComentarios($this->nombre_materia);
 
         // 1. Fila 1 de encabezados (Competencias)
         $headerRow1 = ['Nombre', 'Apellido'];

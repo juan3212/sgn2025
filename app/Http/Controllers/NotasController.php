@@ -3,6 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Models\Usuario;
+use App\Policies\MateriaPolicy;
 use App\Services\NotaFinalService;
 use Illuminate\Foundation\Validation\ValidatesRequests;
 use Illuminate\Http\Request;
@@ -33,8 +34,10 @@ class NotasController extends Controller
             ->select(
                 'actividades.id as actividad_id',
                 'actividades.descripcion',
+                'materias.id as materia_id',
                 'materias.grado_id',
                 'materias.grupo_id',
+                'materias.profesor_id',
             )
             ->where('actividades.id', $actividad_id)
             ->first();
@@ -42,9 +45,32 @@ class NotasController extends Controller
         return $data;
     }
 
-    public function getStudents(Request $request)
+    private function authorizeActividadAccess(int $actividadId): object
     {
-        $data = $this->getDataWithActivities($request->actividad_id);
+        $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
+
+        $data = $this->getDataWithActivities($actividadId);
+        if (! $data) {
+            abort(404, 'Actividad no encontrada');
+        }
+
+        $isAdmin = MateriaPolicy::isAdminUser($user);
+        $isOwner = $data->profesor_id !== null && (int) $data->profesor_id === (int) $user->id;
+        $hasPermission = $user->can('administrar notas') || $user->can('administrar materias');
+
+        if (! $isAdmin && ! ($isOwner && $hasPermission)) {
+            abort(403, 'No autorizado para acceder a esta actividad');
+        }
+
+        return $data;
+    }
+
+    public function getStudents(Request $request, ?object $data = null)
+    {
+        $data ??= $this->getDataWithActivities($request->actividad_id);
         if (! $data) {
             return collect();
         }
@@ -89,7 +115,19 @@ class NotasController extends Controller
 
     public function table(Request $request)
     {
-        $students = $this->getStudents($request);
+        $validator = Validator::make($request->all(), [
+            'actividad_id' => ['required', 'integer', 'min:1'],
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'message' => 'Parámetro actividad_id inválido',
+                'errors' => $validator->errors(),
+            ], 422);
+        }
+
+        $actividad = $this->authorizeActividadAccess((int) $request->input('actividad_id'));
+        $students = $this->getStudents($request, $actividad);
 
         return DataTables()
             ->of($students)
@@ -337,6 +375,15 @@ class NotasController extends Controller
 
     public function render($actividad_id)
     {
-        return view('notas', ['actividad_id' => $actividad_id]);
+        $actividadId = filter_var($actividad_id, FILTER_VALIDATE_INT, [
+            'options' => ['min_range' => 1],
+        ]);
+        if ($actividadId === false) {
+            abort(404, 'Actividad no encontrada');
+        }
+
+        $this->authorizeActividadAccess((int) $actividadId);
+
+        return view('notas', ['actividad_id' => (int) $actividadId]);
     }
 }

@@ -6,6 +6,8 @@ use App\Models\Usuario;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Livewire\Exceptions\MethodNotFoundException;
+use Livewire\Features\SupportLockedProperties\CannotUpdateLockedPropertyException;
 use Livewire\Livewire;
 use Maatwebsite\Excel\Facades\Excel;
 use Spatie\Permission\PermissionRegistrar;
@@ -648,4 +650,191 @@ test('notas-periodo renderizado completo mantiene balance exacto de divs y manti
             "{$label} no debe quedar anidado dentro de un modal oculto con x-show o display:none"
         );
     }
+});
+
+test('NotasPeriodo autoriza solo a titular y administradores, rechazando a otros profesores con 403 y sin autenticar con 401', function () {
+    DB::table('roles')->insert([
+        ['id' => 3, 'name' => 'administrador', 'guard_name' => 'web'],
+        ['id' => 4, 'name' => 'Super-Admin', 'guard_name' => 'web'],
+    ]);
+
+    DB::table('usuarios')->insert([
+        [
+            'id' => 3,
+            'nombre' => 'Otro',
+            'apellido' => 'Docente',
+            'nuip' => '90000003',
+            'correo' => 'otro_docente@example.test',
+            'password_hash' => bcrypt('secret'),
+        ],
+        [
+            'id' => 4,
+            'nombre' => 'Admin',
+            'apellido' => 'Uno',
+            'nuip' => '90000004',
+            'correo' => 'admin_uno@example.test',
+            'password_hash' => bcrypt('secret'),
+        ],
+        [
+            'id' => 5,
+            'nombre' => 'Super',
+            'apellido' => 'Uno',
+            'nuip' => '90000005',
+            'correo' => 'super_uno@example.test',
+            'password_hash' => bcrypt('secret'),
+        ],
+    ]);
+
+    DB::table('model_has_roles')->insert([
+        ['role_id' => 1, 'model_type' => Usuario::class, 'model_id' => 3],
+        ['role_id' => 3, 'model_type' => Usuario::class, 'model_id' => 4],
+        ['role_id' => 4, 'model_type' => Usuario::class, 'model_id' => 5],
+    ]);
+
+    app(PermissionRegistrar::class)->forgetCachedPermissions();
+
+    // Otro profesor -> 403
+    $this->actingAs(Usuario::findOrFail(3));
+    Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ])->assertStatus(403);
+
+    // Administrador -> 200
+    $this->actingAs(Usuario::findOrFail(4));
+    Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ])->assertOk();
+
+    // Super-Admin -> 200
+    $this->actingAs(Usuario::findOrFail(5));
+    Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ])->assertOk();
+
+    // Sin usuario autenticado -> 401
+    auth()->logout();
+    Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ])->assertStatus(401);
+});
+
+test('NotasPeriodo desacopla la columna Comentarios mediante config academic.behavior_subject_names (P-37)', function () {
+    // Agregar materia SCHOOL BEHAVIOR y CONVIVENCIA ESCOLAR con competencias y actividades
+    DB::table('base_materia')->insert([
+        ['id' => 3, 'nombre_materia' => 'school behavior'],
+        ['id' => 4, 'nombre_materia' => 'Convivencia Escolar'],
+    ]);
+
+    DB::table('materias')->insert([
+        ['id' => 30, 'materia_id' => 3, 'grado_id' => 1, 'grupo_id' => 1, 'profesor_id' => 1],
+        ['id' => 40, 'materia_id' => 4, 'grado_id' => 1, 'grupo_id' => 1, 'profesor_id' => 1],
+    ]);
+
+    DB::table('materia_has_competencia')->insert([
+        ['materia_id' => 30, 'competencia_id' => 100],
+        ['materia_id' => 40, 'competencia_id' => 100],
+    ]);
+
+    DB::table('actividades')->insert([
+        [
+            'id' => 1030,
+            'nombre' => 'Act Comportamiento',
+            'descripcion' => 'Desc',
+            'tipo_nota' => 1,
+            'materia_id' => 30,
+            'competencia_id' => 100,
+            'periodo_id' => 1,
+        ],
+        [
+            'id' => 1040,
+            'nombre' => 'Act Convivencia',
+            'descripcion' => 'Desc',
+            'tipo_nota' => 1,
+            'materia_id' => 40,
+            'competencia_id' => 100,
+            'periodo_id' => 1,
+        ],
+    ]);
+
+    // Por defecto (SCHOOL BEHAVIOR): MATH no muestra Comentarios, 'school behavior' sí (case-insensitive)
+    $mathComp = Livewire::test(NotasPeriodo::class, ['periodoId' => 1, 'materiaId' => 10]);
+    expect($mathComp->instance()->esMateriaComentarios())->toBeFalse();
+    $mathComp->assertDontSee('data-actividad_id="comentario_periodo"', false)
+        ->assertDontSee('data-initial-comment=', false);
+
+    $behaviorComp = Livewire::test(NotasPeriodo::class, ['periodoId' => 1, 'materiaId' => 30]);
+    expect($behaviorComp->instance()->esMateriaComentarios())->toBeTrue();
+    $behaviorComp->assertSee('Comentarios')
+        ->assertSee('data-actividad_id="comentario_periodo"', false)
+        ->assertSee('Comentario periodo actual');
+
+    // Cambio dinámico de configuración -> ahora solo CONVIVENCIA ESCOLAR habilita Comentarios
+    config(['academic.behavior_subject_names' => ['CONVIVENCIA ESCOLAR']]);
+
+    $behaviorAfter = Livewire::test(NotasPeriodo::class, ['periodoId' => 1, 'materiaId' => 30]);
+    expect($behaviorAfter->instance()->esMateriaComentarios())->toBeFalse();
+    $behaviorAfter->assertDontSee('data-actividad_id="comentario_periodo"', false)
+        ->assertDontSee('data-initial-comment=', false);
+
+    $convivenciaComp = Livewire::test(NotasPeriodo::class, ['periodoId' => 1, 'materiaId' => 40]);
+    expect($convivenciaComp->instance()->esMateriaComentarios())->toBeTrue();
+    $convivenciaComp->assertSee('Comentarios')
+        ->assertSee('data-actividad_id="comentario_periodo"', false)
+        ->assertSee('Comentario periodo actual');
+
+    // Verificar en la vista Blade que no queda ninguna comparación literal a SCHOOL BEHAVIOR
+    // y que collectComentarios permite enviar comentarios vaciados para borrar uno previo
+    $bladeSource = file_get_contents(resource_path('views/livewire/pages/profesores/notas-periodo.blade.php'));
+    expect($bladeSource)->not->toContain('SCHOOL BEHAVIOR')
+        ->toContain('$this->esMateriaComentarios()')
+        ->toContain("valorRaw !== initialComment && (valorRaw !== '' || initialComment !== '')");
+
+    // Verificar que exportarPlanilla() incluye la columna Comentarios para el nombre configurado dinámicamente
+    // (CONVIVENCIA ESCOLAR) y la omite cuando no coincide (school behavior)
+    Excel::fake();
+    Excel::matchByRegex();
+
+    $convivenciaComp->call('exportarPlanilla');
+    Excel::assertDownloaded('/^Planilla_Convivencia_Escolar_10_A_P1_\d{8}_\d{6}\.xlsx$/', function (PlanillaNotasPeriodoExport $export) {
+        $rows = $export->array();
+
+        return in_array('Comentarios', $rows[0], true)
+            && in_array('Comentario Periodo 1', $rows[1], true)
+            && in_array('Comentario periodo actual', $rows[2], true);
+    });
+
+    Excel::fake();
+    Excel::matchByRegex();
+
+    $behaviorAfter->call('exportarPlanilla');
+    Excel::assertDownloaded('/^Planilla_school_behavior_10_A_P1_\d{8}_\d{6}\.xlsx$/', function (PlanillaNotasPeriodoExport $export) {
+        $rows = $export->array();
+
+        return ! in_array('Comentarios', $rows[0], true)
+            && ! in_array('Comentario Periodo 1', $rows[1], true);
+    });
+});
+
+test('NotasPeriodo bloquea manipulacion de propiedades Locked y oculta helpers internos del cliente Livewire', function () {
+    expect(fn () => Livewire::test(NotasPeriodo::class, ['periodoId' => 1, 'materiaId' => 10])
+        ->set('materia_id', 20))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    expect(fn () => Livewire::test(NotasPeriodo::class, ['periodoId' => 1, 'materiaId' => 10])
+        ->set('periodo_id', 2))
+        ->toThrow(CannotUpdateLockedPropertyException::class);
+
+    foreach (['getData', 'getCompetencias', 'getEstudiantes'] as $metodoInterno) {
+        expect(fn () => Livewire::test(NotasPeriodo::class, ['periodoId' => 1, 'materiaId' => 10])
+            ->call($metodoInterno))
+            ->toThrow(MethodNotFoundException::class);
+    }
+
+    expect(fn () => Livewire::test(NotasPeriodo::class, ['periodoId' => 1, 'materiaId' => 10])
+        ->call('getActividades', 100))
+        ->toThrow(MethodNotFoundException::class);
 });

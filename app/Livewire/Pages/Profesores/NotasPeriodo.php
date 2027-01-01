@@ -2,18 +2,24 @@
 
 namespace App\Livewire\Pages\Profesores;
 
-use Livewire\Component;
+use App\Exports\PlanillaNotasPeriodoExport;
+use App\Models\Actividad;
 use App\Models\Competencia;
 use App\Models\Materia;
 use App\Models\Usuario;
-use App\Models\Actividad;
+use App\Policies\MateriaPolicy;
+use Illuminate\Support\Facades\Auth;
+use Livewire\Attributes\Locked;
 use Livewire\Attributes\On;
-use App\Exports\PlanillaNotasPeriodoExport;
+use Livewire\Component;
 use Maatwebsite\Excel\Facades\Excel;
 
 class NotasPeriodo extends Component
 {
+    #[Locked]
     public $periodo_id;
+
+    #[Locked]
     public $materia_id;
     public $grado_id;
     public $grupo_id;
@@ -34,7 +40,7 @@ class NotasPeriodo extends Component
         $this->getData();
     }
 
-    public function getData()
+    protected function getData()
     {
         $this->getMateriaInfo();
         $this->getCompetencias();
@@ -44,7 +50,7 @@ class NotasPeriodo extends Component
         $this->dataLoaded = true;
     }
 
-    public function getCompetencias()
+    protected function getCompetencias()
     {
         $competencias = Competencia::select("competencias.*")
             ->distinct()
@@ -90,22 +96,35 @@ class NotasPeriodo extends Component
 
     private function getMateriaInfo()
     {
+        $user = Auth::user();
+        if (! $user) {
+            abort(401, 'No autenticado');
+        }
+
         $materiaInfo = Materia::select(
-            "materia_id",
-            "grado_id",
-            "grupo_id",
-            "grados.grado",
-            "grupos.grupo",
-            "bm.nombre_materia",
+            'materias.materia_id',
+            'materias.grado_id',
+            'materias.grupo_id',
+            'materias.profesor_id',
+            'grados.grado',
+            'grupos.grupo',
+            'bm.nombre_materia',
         )
-            ->join("base_materia as bm", "materias.materia_id", "=", "bm.id")
-            ->join("grados", "materias.grado_id", "=", "grados.id")
-            ->join("grupos", "materias.grupo_id", "=", "grupos.id")
-            ->where("materias.id", $this->materia_id)
+            ->join('base_materia as bm', 'materias.materia_id', '=', 'bm.id')
+            ->join('grados', 'materias.grado_id', '=', 'grados.id')
+            ->join('grupos', 'materias.grupo_id', '=', 'grupos.id')
+            ->where('materias.id', $this->materia_id)
             ->first();
 
         if (! $materiaInfo) {
             abort(404, 'Materia no encontrada');
+        }
+
+        $isOwner = $materiaInfo->profesor_id !== null
+            && (int) $materiaInfo->profesor_id === (int) $user->id;
+
+        if (! $isOwner && ! MateriaPolicy::isAdminUser($user)) {
+            abort(403, 'No autorizado para acceder a esta planilla');
         }
 
         $this->grado_nombre = $materiaInfo->grado;
@@ -115,7 +134,42 @@ class NotasPeriodo extends Component
         $this->nombre_materia = $materiaInfo->nombre_materia;
     }
 
-    public function getEstudiantes()
+    public function esMateriaComentarios(): bool
+    {
+        return self::esNombreMateriaComentarios($this->nombre_materia);
+    }
+
+    /**
+     * @return array<int, string>
+     */
+    public static function behaviorSubjectNamesNormalized(): array
+    {
+        $names = config('academic.behavior_subject_names', ['SCHOOL BEHAVIOR']);
+        if (! is_array($names)) {
+            $names = [$names];
+        }
+
+        return array_values(array_unique(array_filter(array_map(
+            static fn ($name): string => mb_strtoupper(trim((string) $name), 'UTF-8'),
+            $names
+        ), static fn (string $name): bool => $name !== '')));
+    }
+
+    public static function esNombreMateriaComentarios(?string $nombreMateria): bool
+    {
+        if ($nombreMateria === null) {
+            return false;
+        }
+
+        $normalized = mb_strtoupper(trim($nombreMateria), 'UTF-8');
+        if ($normalized === '') {
+            return false;
+        }
+
+        return in_array($normalized, self::behaviorSubjectNamesNormalized(), true);
+    }
+
+    protected function getEstudiantes()
     {
         $this->estudiantes = Usuario::with([
             "grupos",
@@ -141,15 +195,15 @@ class NotasPeriodo extends Component
             ->whereHas("grupos", function ($query) {
                 $query->where("grupo_id", $this->grupo_id);
             })
-            ->whereHas("roles", function ($query) {
-                $query->where("role_id", 2);
+            ->whereHas('roles', function ($query) {
+                $query->where('name', 'estudiante');
             })
             ->orderBy("apellido", "asc")
             ->orderBy("nombre", "asc")
             ->get();
     }
 
-    public function getActividades($competencia_id)
+    protected function getActividades($competencia_id)
     {
         return Actividad::where("periodo_id", $this->periodo_id)
             ->where("materia_id", $this->materia_id)
