@@ -77,7 +77,6 @@
                     class="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500">
             </div>
             <div class="space-y-4">
-            <div class="space-y-4">
     <!-- Campo de búsqueda -->
     <div class="mb-4">
         <label for="search" class="block text-sm font-medium text-gray-700">Buscar materias:</label>

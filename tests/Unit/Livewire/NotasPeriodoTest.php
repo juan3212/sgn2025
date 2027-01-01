@@ -486,3 +486,166 @@ test('NotasPeriodo retorna 404 cuando la materia no existe', function () {
         'materiaId' => 999999,
     ])->assertStatus(404);
 });
+
+test('notas-periodo envuelve modales y botones en el mismo x-data, sin wire:key duplicado, con atributos P-12/P-18 y guardado async/await coordinado', function () {
+    $component = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ]);
+
+    $html = $component->html();
+    $bladeSource = file_get_contents(resource_path('views/livewire/pages/profesores/notas-periodo.blade.php'));
+
+    // P-01: verificar con DOMXPath que el contenedor x-data="{ open: false, competenciaForm: false }"
+    // envuelve tanto los dos modales como los botones "Agregar Competencia" y "Agregar Actividad"
+    $dom = new DOMDocument;
+    libxml_use_internal_errors(true);
+    $dom->loadHTML('<?xml encoding="utf-8" ?>'.$html);
+    libxml_clear_errors();
+    $xpath = new DOMXPath($dom);
+
+    $scopeNodes = $xpath->query("//*[@x-data='{ open: false, competenciaForm: false }']");
+    expect($scopeNodes->length)->toBe(1);
+
+    $scope = $scopeNodes->item(0);
+    $modalOpen = $xpath->query(".//*[@x-show='open']", $scope);
+    $modalComp = $xpath->query(".//*[@x-show='competenciaForm']", $scope);
+    $btnComp = $xpath->query(".//button[contains(normalize-space(.), 'Agregar Competencia')]", $scope);
+    $btnAct = $xpath->query(".//button[contains(normalize-space(.), 'Agregar Actividad')]", $scope);
+
+    expect($modalOpen->length)->toBe(1)
+        ->and($modalComp->length)->toBe(1)
+        ->and($btnComp->length)->toBe(1)
+        ->and($btnAct->length)->toBe(1);
+
+    // Ambos modales deben tener x-cloak para evitar parpadeo inicial
+    expect($modalOpen->item(0)->hasAttribute('x-cloak'))->toBeTrue()
+        ->and($modalComp->item(0)->hasAttribute('x-cloak'))->toBeTrue();
+
+    // Sin wire:key duplicado en <livewire:forms.actividades-form ...>
+    expect($bladeSource)->not->toContain('wire:key="actividad-form"')
+        ->and(preg_match_all('/<livewire:forms\.actividades-form\b[^>]*>/', $bladeSource, $matches))->toBe(1);
+    expect(substr_count($matches[0][0], 'wire:key='))->toBe(1);
+
+    // Celdas editables incluyen data-competencia_id, data-initial-value y data-initial-observacion
+    $editableCells = $xpath->query("//span[contains(@class, 'editable-cell')]");
+    expect($editableCells->length)->toBeGreaterThan(0);
+
+    $firstCell = $editableCells->item(0);
+    expect($firstCell->getAttribute('data-competencia_id'))->toBe('100')
+        ->and($firstCell->getAttribute('data-actividad_id'))->toBe('1000')
+        ->and($firstCell->getAttribute('data-estudiante_id'))->toBe('2')
+        ->and($firstCell->getAttribute('data-initial-value'))->toBe('9.5')
+        ->and($firstCell->hasAttribute('data-initial-observacion'))->toBeTrue();
+
+    // P-04: saveNotas y saveComentarios coordinados con async/await y validación preventiva P-18
+    expect($bladeSource)
+        ->toContain('async function saveComentarios(')
+        ->toContain('async function saveNotas()')
+        ->toContain('await saveComentarios(')
+        ->toContain('El estudiante debe tener al menos una nota')
+        ->toContain('data-initial-comment');
+
+    // Inicialización segura fuera de DOMContentLoaded, livewire:navigated, protección de window.Livewire,
+    // uso de textContent (sin innerText) y preservación sin bloqueo de observaciones no-NA sin modificar
+    expect($bladeSource)
+        ->toContain('function initNotasPeriodo()')
+        ->toContain("document.readyState === 'loading'")
+        ->toContain("document.addEventListener('livewire:navigated', initNotasPeriodo)")
+        ->toContain('window.Livewire && typeof window.Livewire.on')
+        ->toContain('function isUnmodifiedNonNaObservation(')
+        ->toContain('cell.textContent')
+        ->not->toContain('cell.innerText');
+});
+
+test('notas-periodo no emite x-bind vacio y aplica disabled correctamente con y sin competencias o actividades', function () {
+    $assertButtonsState = function (string $html, bool $actividadDisabled, bool $exportarDisabled, bool $guardarDisabled): void {
+        expect($html)->not->toContain('x-bind:disabled=""')
+            ->and(preg_match('/x-bind:[a-z-]+=""/i', $html))->toBe(0);
+
+        $dom = new DOMDocument;
+        libxml_use_internal_errors(true);
+        $dom->loadHTML('<?xml encoding="utf-8" ?>'.$html);
+        libxml_clear_errors();
+        $xpath = new DOMXPath($dom);
+
+        $btnAgregarAct = $xpath->query("//button[contains(normalize-space(.), 'Agregar Actividad')]")->item(0);
+        $btnExportar = $xpath->query("//button[contains(normalize-space(.), 'Exportar a Excel')]")->item(0);
+        $btnGuardar = $xpath->query("//button[@id='saveNotas']")->item(0);
+
+        expect($btnAgregarAct)->not->toBeNull()
+            ->and($btnExportar)->not->toBeNull()
+            ->and($btnGuardar)->not->toBeNull();
+
+        expect($btnAgregarAct->hasAttribute('disabled'))->toBe($actividadDisabled)
+            ->and($btnExportar->hasAttribute('disabled'))->toBe($exportarDisabled)
+            ->and($btnGuardar->hasAttribute('disabled'))->toBe($guardarDisabled);
+    };
+
+    // Caso 1: Con competencias y actividades (isEmpty() === false)
+    $conDatos = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ]);
+    $assertButtonsState($conDatos->html(), false, false, false);
+
+    // Caso 2: Sin competencias ni actividades (periodo 2 no tiene competencias asociadas a materia 10)
+    $sinDatos = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 2,
+        'materiaId' => 10,
+    ]);
+    $assertButtonsState($sinDatos->html(), true, true, true);
+
+    // Caso 3: Con competencias pero sin actividades en ese periodo
+    DB::table('actividades')->where('materia_id', 10)->where('periodo_id', 1)->delete();
+    $soloCompetencias = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ]);
+    $assertButtonsState($soloCompetencias->html(), false, true, true);
+});
+
+test('notas-periodo renderizado completo mantiene balance exacto de divs y mantiene visibles botones y tabla fuera de modales ocultos', function () {
+    $component = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ]);
+
+    $html = $component->html();
+
+    // Balance exacto entre aperturas <div y cierres </div> en el HTML renderizado completo (incluyendo subcomponentes)
+    $htmlWithoutScripts = preg_replace('/<script\b[^>]*>[\s\S]*?<\/script>/i', '', $html);
+    $openDivs = preg_match_all('/<div\b/i', $htmlWithoutScripts);
+    $closeDivs = preg_match_all('/<\/div>/i', $htmlWithoutScripts);
+
+    expect($openDivs)->toBeGreaterThan(0)
+        ->and($openDivs)->toBe($closeDivs);
+
+    // Verificar vía DOMDocument/DOMXPath que botones y tabla #notasPeriodo NO queden dentro de ancestros ocultos (x-show o display:none)
+    $dom = new DOMDocument;
+    libxml_use_internal_errors(true);
+    $dom->loadHTML('<?xml encoding="utf-8" ?>'.$html);
+    libxml_clear_errors();
+    $xpath = new DOMXPath($dom);
+
+    $targets = [
+        'Agregar Competencia' => "//button[contains(normalize-space(.), 'Agregar Competencia')]",
+        'Agregar Actividad' => "//button[contains(normalize-space(.), 'Agregar Actividad')]",
+        'Guardar Notas' => "//button[@id='saveNotas']",
+        'Tabla #notasPeriodo' => "//table[@id='notasPeriodo']",
+    ];
+
+    foreach ($targets as $label => $query) {
+        $nodes = $xpath->query($query);
+        expect($nodes->length)->toBe(1, "Debe existir exactamente un nodo para {$label}");
+
+        $hiddenAncestors = $xpath->query(
+            "ancestor::*[@x-show or contains(translate(@style, ' ', ''), 'display:none')]",
+            $nodes->item(0)
+        );
+        expect($hiddenAncestors->length)->toBe(
+            0,
+            "{$label} no debe quedar anidado dentro de un modal oculto con x-show o display:none"
+        );
+    }
+});

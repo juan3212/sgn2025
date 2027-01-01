@@ -1330,4 +1330,165 @@ class GuardarNotasBatchTest extends TestCase
         $this->assertSame('—', $filaVacio['promedio']);
         $this->assertSame('', $filaVacio['actividades']->firstWhere('actividad_id', $act1)['valor']);
     }
+
+    public function test_notas_controller_save_apply_to_all_aplica_a_todos_activos_excluye_retirados_valida_rango_y_autorizacion(): void
+    {
+        $profesorDueno = $this->createUsuario('profAll', 'ApplyAll');
+        $profesorAjeno = $this->createUsuario('profOut', 'ApplyAll');
+        $periodoId = $this->createPeriodo();
+        $tipoNotaId = $this->createTipoNota();
+        $materiaId = $this->createMateria($profesorDueno);
+        $compId = $this->createCompetencia($profesorDueno, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $compId);
+        $actId = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+
+        DB::table('roles')->insertOrIgnore([
+            'id' => 2,
+            'name' => 'estudiante',
+            'guard_name' => 'web',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        // Crear 35 estudiantes activos (> 30 de la paginación DataTables) + 1 retirado
+        $activosIds = [];
+        for ($i = 0; $i < 35; $i++) {
+            $estId = $this->createUsuario("act{$i}", 'ApplyAll');
+            $activosIds[] = $estId;
+            $this->enrollEstudianteEnMateria($estId, $materiaId);
+            DB::table('model_has_roles')->insertOrIgnore([
+                'role_id' => 2,
+                'model_type' => Usuario::class,
+                'model_id' => $estId,
+            ]);
+        }
+
+        $retiradoId = $this->createUsuario('retirado', 'ApplyAll');
+        $this->enrollEstudianteEnMateria($retiradoId, $materiaId);
+        DB::table('model_has_roles')->insertOrIgnore([
+            'role_id' => 2,
+            'model_type' => Usuario::class,
+            'model_id' => $retiradoId,
+        ]);
+        DB::table('usuarios')->where('id', $retiradoId)->update(['retirado' => true]);
+
+        // El primer estudiante activo tenía 'NA' previo y el segundo tenía 'Excusa'
+        $this->createNota($activosIds[0], $actId, 0.0, 'NA');
+        $this->createNota($activosIds[1], $actId, 5.0, 'Excusa');
+
+        $controller = new NotasController;
+
+        // 1. Profesor ajeno -> 403
+        $this->actingAsUsuario($profesorAjeno, 'profesor');
+        $respAjeno = $controller->save(new Request([
+            'actividad_id' => $actId,
+            'apply_to_all' => true,
+            'valor_para_todos' => 8.5,
+        ]));
+        $this->assertSame(403, $respAjeno->getStatusCode());
+        $this->assertFalse($respAjeno->getData(true)['success']);
+
+        // 2. Profesor dueño con valores fuera de rango 0.1–10 -> 422
+        $this->actingAsUsuario($profesorDueno, 'profesor');
+        foreach ([0, -1, 10.1, 'abc', null] as $valorInvalido) {
+            $respInvalido = $controller->save(new Request([
+                'actividad_id' => $actId,
+                'apply_to_all' => true,
+                'valor_para_todos' => $valorInvalido,
+            ]));
+            $this->assertSame(422, $respInvalido->getStatusCode(), 'apply_to_all debe rechazar valor inválido');
+        }
+
+        // 3. Profesor dueño con actividad inexistente -> 404
+        $actividadInexistente = (int) DB::table('actividades')->max('id') + 999999;
+        $respNotFound = $controller->save(new Request([
+            'actividad_id' => $actividadInexistente,
+            'apply_to_all' => true,
+            'valor_para_todos' => 8.0,
+        ]));
+        $this->assertSame(404, $respNotFound->getStatusCode());
+
+        // 4. Profesor dueño con valor válido 8.5 -> aplica a los 35 activos y excluye al retirado
+        $respOk = $controller->save(new Request([
+            'actividad_id' => $actId,
+            'apply_to_all' => true,
+            'valor_para_todos' => 8.5,
+        ]));
+        $this->assertSame(200, $respOk->getStatusCode());
+        $dataOk = $respOk->getData(true);
+        $this->assertTrue($dataOk['success']);
+        $this->assertSame(35, $dataOk['count']);
+
+        $notasGuardadas = DB::table('notas')
+            ->where('actividad_id', $actId)
+            ->whereIn('estudiante_id', $activosIds)
+            ->get()
+            ->keyBy('estudiante_id');
+
+        $this->assertCount(35, $notasGuardadas);
+        foreach ($activosIds as $estId) {
+            $this->assertEqualsWithDelta(8.5, (float) $notasGuardadas->get($estId)->valor, 0.0001);
+        }
+
+        // El estudiante que tenía 'NA' ahora tiene observacion NULL (nota válida)
+        $this->assertNull($notasGuardadas->get($activosIds[0])->observacion);
+        // El estudiante que tenía otra observación no-NA ('Excusa') la conserva
+        $this->assertSame('Excusa', $notasGuardadas->get($activosIds[1])->observacion);
+
+        // El estudiante retirado NO recibió nota
+        $this->assertDatabaseMissing('notas', [
+            'estudiante_id' => $retiradoId,
+            'actividad_id' => $actId,
+        ]);
+
+        // Recalcula notas finales para los activos (ej. 8.5 * 0.5 = 4.25)
+        $this->assertEquals('4.25', DB::table('notas_finales_competencias')
+            ->where('estudiante_id', $activosIds[34])
+            ->where('materia_id', $materiaId)
+            ->where('competencia_id', $compId)
+            ->value('nota_final'));
+    }
+
+    public function test_notas_controller_save_apply_to_all_en_grupo_sin_estudiantes_activos_responde_200_con_count_cero(): void
+    {
+        $profesorId = $this->createUsuario('profEmpty', 'ApplyEmpty');
+        $periodoId = $this->createPeriodo();
+        $tipoNotaId = $this->createTipoNota();
+        $materiaId = $this->createMateria($profesorId);
+        $compId = $this->createCompetencia($profesorId, $periodoId, 50);
+        $this->attachCompetenciaToMateria($materiaId, $compId);
+        $actId = $this->createActividad($tipoNotaId, $materiaId, $compId, $periodoId);
+
+        // Solo un estudiante retirado en el grupo -> 0 estudiantes activos
+        DB::table('roles')->insertOrIgnore([
+            'id' => 2,
+            'name' => 'estudiante',
+            'guard_name' => 'web',
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+        $retiradoId = $this->createUsuario('retOnly', 'ApplyEmpty');
+        $this->enrollEstudianteEnMateria($retiradoId, $materiaId);
+        DB::table('model_has_roles')->insertOrIgnore([
+            'role_id' => 2,
+            'model_type' => Usuario::class,
+            'model_id' => $retiradoId,
+        ]);
+        DB::table('usuarios')->where('id', $retiradoId)->update(['retirado' => true]);
+
+        $this->actingAsUsuario($profesorId, 'profesor');
+        $controller = new NotasController;
+
+        $resp = $controller->save(new Request([
+            'actividad_id' => $actId,
+            'apply_to_all' => true,
+            'valor_para_todos' => 7.5,
+        ]));
+
+        $this->assertSame(200, $resp->getStatusCode());
+        $data = $resp->getData(true);
+        $this->assertTrue($data['success']);
+        $this->assertSame(0, $data['count']);
+        $this->assertSame(0, DB::table('notas')->where('actividad_id', $actId)->count());
+    }
 }
