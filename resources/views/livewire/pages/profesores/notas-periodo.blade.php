@@ -104,14 +104,14 @@
                 </button>
 
                 <button type="button" x-on:click="open = true"
-                    x-bind:disabled="{{ $competencias->isEmpty() }}"
+                    @disabled($competencias->isEmpty())
                     class="bg-blue-600 hover:bg-blue-700 text-white font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline disabled:opacity-50 disabled:cursor-not-allowed transition">
                     Agregar Actividad
                 </button>
 
                 <!-- Botón Exportar Planilla a Excel -->
                 <button type="button" wire:click="exportarPlanilla"
-                    x-bind:disabled="{{ $actividades->isEmpty() }}"
+                    @disabled($actividades->isEmpty())
                     class="bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline disabled:opacity-50 disabled:cursor-not-allowed inline-flex items-center gap-2 shadow transition"
                     title="Descargar toda la planilla en Excel">
                     <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -128,7 +128,7 @@
                 </button>
 
                 <button id="saveNotas" type="button"
-                    x-bind:disabled="{{ $actividades->isEmpty() }}"
+                    @disabled($actividades->isEmpty())
                     class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded focus:outline-none focus:shadow-outline disabled:opacity-50 disabled:cursor-not-allowed transition">
                     Guardar Notas
                 </button>

@@ -557,3 +557,50 @@ test('notas-periodo envuelve modales y botones en el mismo x-data, sin wire:key 
         ->toContain('cell.textContent')
         ->not->toContain('cell.innerText');
 });
+
+test('notas-periodo no emite x-bind vacio y aplica disabled correctamente con y sin competencias o actividades', function () {
+    $assertButtonsState = function (string $html, bool $actividadDisabled, bool $exportarDisabled, bool $guardarDisabled): void {
+        expect($html)->not->toContain('x-bind:disabled=""')
+            ->and(preg_match('/x-bind:[a-z-]+=""/i', $html))->toBe(0);
+
+        $dom = new DOMDocument;
+        libxml_use_internal_errors(true);
+        $dom->loadHTML('<?xml encoding="utf-8" ?>'.$html);
+        libxml_clear_errors();
+        $xpath = new DOMXPath($dom);
+
+        $btnAgregarAct = $xpath->query("//button[contains(normalize-space(.), 'Agregar Actividad')]")->item(0);
+        $btnExportar = $xpath->query("//button[contains(normalize-space(.), 'Exportar a Excel')]")->item(0);
+        $btnGuardar = $xpath->query("//button[@id='saveNotas']")->item(0);
+
+        expect($btnAgregarAct)->not->toBeNull()
+            ->and($btnExportar)->not->toBeNull()
+            ->and($btnGuardar)->not->toBeNull();
+
+        expect($btnAgregarAct->hasAttribute('disabled'))->toBe($actividadDisabled)
+            ->and($btnExportar->hasAttribute('disabled'))->toBe($exportarDisabled)
+            ->and($btnGuardar->hasAttribute('disabled'))->toBe($guardarDisabled);
+    };
+
+    // Caso 1: Con competencias y actividades (isEmpty() === false)
+    $conDatos = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ]);
+    $assertButtonsState($conDatos->html(), false, false, false);
+
+    // Caso 2: Sin competencias ni actividades (periodo 2 no tiene competencias asociadas a materia 10)
+    $sinDatos = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 2,
+        'materiaId' => 10,
+    ]);
+    $assertButtonsState($sinDatos->html(), true, true, true);
+
+    // Caso 3: Con competencias pero sin actividades en ese periodo
+    DB::table('actividades')->where('materia_id', 10)->where('periodo_id', 1)->delete();
+    $soloCompetencias = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ]);
+    $assertButtonsState($soloCompetencias->html(), false, true, true);
+});
