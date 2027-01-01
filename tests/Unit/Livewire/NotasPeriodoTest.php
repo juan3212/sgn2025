@@ -604,3 +604,48 @@ test('notas-periodo no emite x-bind vacio y aplica disabled correctamente con y 
     ]);
     $assertButtonsState($soloCompetencias->html(), false, true, true);
 });
+
+test('notas-periodo renderizado completo mantiene balance exacto de divs y mantiene visibles botones y tabla fuera de modales ocultos', function () {
+    $component = Livewire::test(NotasPeriodo::class, [
+        'periodoId' => 1,
+        'materiaId' => 10,
+    ]);
+
+    $html = $component->html();
+
+    // Balance exacto entre aperturas <div y cierres </div> en el HTML renderizado completo (incluyendo subcomponentes)
+    $htmlWithoutScripts = preg_replace('/<script\b[^>]*>[\s\S]*?<\/script>/i', '', $html);
+    $openDivs = preg_match_all('/<div\b/i', $htmlWithoutScripts);
+    $closeDivs = preg_match_all('/<\/div>/i', $htmlWithoutScripts);
+
+    expect($openDivs)->toBeGreaterThan(0)
+        ->and($openDivs)->toBe($closeDivs);
+
+    // Verificar vía DOMDocument/DOMXPath que botones y tabla #notasPeriodo NO queden dentro de ancestros ocultos (x-show o display:none)
+    $dom = new DOMDocument;
+    libxml_use_internal_errors(true);
+    $dom->loadHTML('<?xml encoding="utf-8" ?>'.$html);
+    libxml_clear_errors();
+    $xpath = new DOMXPath($dom);
+
+    $targets = [
+        'Agregar Competencia' => "//button[contains(normalize-space(.), 'Agregar Competencia')]",
+        'Agregar Actividad' => "//button[contains(normalize-space(.), 'Agregar Actividad')]",
+        'Guardar Notas' => "//button[@id='saveNotas']",
+        'Tabla #notasPeriodo' => "//table[@id='notasPeriodo']",
+    ];
+
+    foreach ($targets as $label => $query) {
+        $nodes = $xpath->query($query);
+        expect($nodes->length)->toBe(1, "Debe existir exactamente un nodo para {$label}");
+
+        $hiddenAncestors = $xpath->query(
+            "ancestor::*[@x-show or contains(translate(@style, ' ', ''), 'display:none')]",
+            $nodes->item(0)
+        );
+        expect($hiddenAncestors->length)->toBe(
+            0,
+            "{$label} no debe quedar anidado dentro de un modal oculto con x-show o display:none"
+        );
+    }
+});
